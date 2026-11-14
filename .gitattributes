@@ -1,0 +1,7 @@
+# Count notebooks as documentation, not code, in GitHub's language bar
+*.ipynb linguist-documentation
+Documentation/** linguist-documentation
+# Files written by each model run
+Output/** linguist-generated
+# Bundled copy of the Chart.js library
+src/osem/chart.umd.js linguist-vendored
