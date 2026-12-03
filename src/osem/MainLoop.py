@@ -374,9 +374,11 @@ def process_expired_liab(unique_dates: list[datetime.date], date_of_interest: dt
         unique_dates = [d for d in unique_dates if d not in expired_dates]
     return cash, cash_flows, unique_dates
 
-def trade(current_date: dt.date, bank_account: pd.DataFrame, eq_units: pd.DataFrame, eq_price: pd.DataFrame, bd_units: pd.DataFrame, bd_price: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+def trade(current_date: dt.date, bank_account: pd.DataFrame, eq_units: pd.DataFrame, eq_price: pd.DataFrame, bd_units: pd.DataFrame, bd_price: pd.DataFrame, invest_surplus: bool = True) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """
     Proportionally buy or sell equities and bonds to drive the bank account toward zero.
+    A shortfall is always covered by selling; a surplus is invested only if invest_surplus is
+    True. main passes False on the last date, so the run ends with the cash left as cash.
 
     Parameters
     ----------
@@ -392,6 +394,8 @@ def trade(current_date: dt.date, bank_account: pd.DataFrame, eq_units: pd.DataFr
         Bond units per asset_id at each modelling date.
     bd_price : DataFrame
         Bond prices per asset_id at each modelling date.
+    invest_surplus : bool
+        Whether a positive bank account is used to buy assets. If False, it is left as cash.
 
     Returns
     -------
@@ -412,7 +416,7 @@ def trade(current_date: dt.date, bank_account: pd.DataFrame, eq_units: pd.DataFr
             eq_price, eq_units, bd_price, bd_units, current_date
         )
         
-    elif bank_account[current_date][0] > 0:  # Buy assets
+    elif bank_account[current_date][0] > 0 and invest_surplus:  # Buy assets
         percent_to_buy = bank_account[current_date][0] / total_market_value  # What % of the portfolio is the excess cash
         eq_units[current_date] = eq_units[current_date] * (1 + percent_to_buy)  
         bd_units[current_date] = bd_units[current_date] * (1 + percent_to_buy)  
@@ -420,7 +424,7 @@ def trade(current_date: dt.date, bank_account: pd.DataFrame, eq_units: pd.DataFr
         bank_account[current_date] += total_market_value - portfolio_market_value(
             eq_price, eq_units, bd_price, bd_units, current_date
         )
-    else:  # Remaining cash flow is equal to 0 so no trading needed
+    else:  # No cash to balance, or a surplus that is kept as cash
         pass
 
     return eq_units, bd_units, bank_account

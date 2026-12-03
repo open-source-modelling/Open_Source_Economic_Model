@@ -327,6 +327,24 @@ def test_main_writes_report(tmp_path, monkeypatch, mode):
     assert results.columns[-1] == "Corporate bond market value"
 
 
+@pytest.mark.parametrize("mode", ["cashflow", "unit_linked"])
+def test_main_ends_with_the_portfolio_still_held(tmp_path, monkeypatch, mode):
+    # Nothing is sold just because the run ends: the equities and the bonds that mature after the
+    # last date are still held at market value, and no terminal value is paid out
+    _set_up_run(tmp_path, monkeypatch, mode)
+
+    osem.main.main()
+
+    results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
+    last = results.iloc[-1]
+    assert last["Equity market value"] > 0
+    assert last["Bond market value"] > 0
+    assert (results["Terminal cash flow"].fillna(0.0) == 0.0).all()
+    # A surplus on the last date is kept as cash, never invested; a shortfall is still covered
+    assert last["End cash"] >= -1e-6
+    assert last["End market value"] + last["End cash"] > 0
+
+
 def test_main_writes_report_without_policies(tmp_path, monkeypatch):
     _set_up_run(tmp_path, monkeypatch, "unit_linked")
     policies = tmp_path / FIXTURE_INPUT / "Unit_Linked_Policies.csv"
