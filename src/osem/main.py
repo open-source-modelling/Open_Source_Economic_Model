@@ -97,8 +97,9 @@ def main() -> None:
        cashflow mode
     3. Grows equity prices, reprices bonds and calculates the period total return
     4. Processes the unit-linked policies in unit_linked mode
-    5. Closes equity positions whose terminal value was paid out and matured bonds, then trades
-       proportionally to drive the bank account toward zero
+    5. Closes matured bonds, then trades proportionally to drive the bank account toward zero.
+       On the last date it only sells to cover a shortfall and never invests a surplus, so the
+       run ends with the assets still held at market value and the cash left as cash
 
     Results are written to Results.csv in the output folder set in ALM.ini, along with
     UL_Policy_History.csv in unit_linked mode and the Report.html run report.
@@ -196,8 +197,7 @@ def main() -> None:
 
     logger.info("Create dictionary of cash flows and dates for equities")
     div_dict = eq_ptf.create_dividend_flows(modelling_date = settings.modelling_date, end_date = settings.end_date)
-    ter_dict = eq_ptf.create_terminal_flows(modelling_date=settings.modelling_date,
-                                                            terminal_date=settings.end_date)
+    # No terminal flows: equities are not sold at the end of the run but held at market value
 
     logger.info("Create dictionary of cash flows and dates for corporate and government bonds")
     cpn_flows = bd_ptf.create_coupon_flows(modelling_date=settings.modelling_date, end_date=settings.end_date)
@@ -205,7 +205,6 @@ def main() -> None:
 
     logger.info("Find all asset cash flow dates for equities")
     unique_div_dates = eq_ptf.unique_dates_profile(div_dict)
-    unique_ter_dates = eq_ptf.unique_dates_profile(ter_dict)
 
     logger.info("Find all asset cash flow dates for corporate and government bonds")
     unique_cpn_dates = bd_ptf.unique_dates_profile(cpn_flows)
@@ -256,9 +255,6 @@ def main() -> None:
     ### -------- PREPARE DATA STRUCTURES WITH CASH FLOWS -------- ###
     # Dataframe with equity dividend cash flows
     div_df = create_cashflow_dataframe(cf_dict = div_dict, unique_dates = unique_div_dates)
-
-    # Dataframe with equity terminal cash flows
-    ter_df = create_cashflow_dataframe(cf_dict = ter_dict, unique_dates = unique_ter_dates)
 
     # Dataframe with bond coupon cash flows
     cpn_df = create_cashflow_dataframe(cf_dict = cpn_flows, unique_dates = unique_cpn_dates)
@@ -375,13 +371,9 @@ def main() -> None:
         bank_account[current_date] += cash
         asset_income += cash
 
-        logger.info("Calculate expired terminal flows, remove them from cash flows and add to bank account")
-        terminated_eq_ids = find_terminated_positions(unique_dates = unique_ter_dates, expiration_date = current_date, cash_flows = ter_df)
-        cash, ter_df, unique_ter_dates = process_expired_cf(unique_dates = unique_ter_dates, expiration_date = current_date, cash_flows = ter_df, units = eq_units_df)
-        summary_df.loc[current_date, "Terminal cash flow"] = float(cash)
-        bank_account[current_date] += cash
-        # Not added to asset_income: these equities stay in market value until they are
-        # liquidated after the return calculation, so adding the cash would count them twice.
+        # Equities are no longer sold at the end of the run, so nothing is paid as a terminal
+        # value. The column stays, at 0, so the columns of Results.csv keep their order.
+        summary_df.loc[current_date, "Terminal cash flow"] = 0.0
 
         logger.info("Calculate expired notional flows, remove them from cash flows and add to bank account")
         matured_bd_ids = find_terminated_positions(unique_dates = unique_not_dates, expiration_date = current_date, cash_flows = not_df)
@@ -466,12 +458,6 @@ def main() -> None:
             summary_df.loc[current_date, "UL deaths"] = ul_cfs["deaths"]
             summary_df.loc[current_date, "UL lapses"] = ul_cfs["lapses"]
 
-        # Terminal value was credited to the bank account above; sell the positions so they are
-        # not also counted in market value. Done after the return calculation so the period
-        # return is not distorted by the sale.
-        logger.info("Liquidate equity positions whose terminal value was paid out")
-        eq_units_df = liquidate_positions(units = eq_units_df, asset_ids = terminated_eq_ids, current_date = current_date)
-
         # Matured bonds have no remaining flows and reprice to zero; close them so trade()
         # does not keep scaling units of positions that no longer exist.
         logger.info("Close bond positions whose notional was repaid")
@@ -479,7 +465,8 @@ def main() -> None:
 
         logger.info("Trading of excess/deficit liquidity, rebalancing")
         summary_df.loc[current_date, "Cash before trade"] = float(bank_account[current_date].iloc[0])
-        # Proportional trading without factors
+        # Proportional trading without factors. On the last date the run ends with the portfolio
+        # as held: a shortfall is still covered by selling, but surplus cash is not invested.
         eq_units_df, bd_units_df, bank_account = trade(
             current_date=current_date,
             bank_account=bank_account,
@@ -487,6 +474,7 @@ def main() -> None:
             eq_price=eq_price_df,
             bd_units=bd_units_df,
             bd_price=bd_price_df,
+            invest_surplus=current_date != settings.end_date,
         )
 
 

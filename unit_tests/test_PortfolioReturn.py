@@ -71,7 +71,7 @@ def test_portfolio_total_return_rejects_a_portfolio_with_no_assets():
     "market_value, cash, expected",
     [
         (0.0, -500.0, True),  # Everything sold and still short
-        (0.0, 30000.0, False),  # End of the run: the assets paid out into cash
+        (0.0, 30000.0, False),  # Everything sold or matured, with cash to spare
         (0.0, -5.8e-11, False),  # Rounding noise left by trade()
         (1000.0, -500.0, False),  # Assets left to sell
     ],
@@ -95,6 +95,46 @@ def test_outflow_larger_than_the_portfolio_exhausts_the_assets():
     assert market_value == pytest.approx(0.0)
     assert cash == pytest.approx(-500.0)
     assert assets_exhausted(market_value, cash)
+
+
+def _one_equity_portfolio(t0: date, cash: float):
+    eq_price = pd.DataFrame({t0: [100.0]}, index=["XXEQ00000014"])
+    eq_units = pd.DataFrame({t0: [10.0]}, index=["XXEQ00000014"])
+    bd_price = pd.DataFrame(columns=[t0], dtype=float)
+    bd_units = pd.DataFrame(columns=[t0], dtype=float)
+    bank_account = pd.DataFrame({t0: [cash]})
+    return eq_units, eq_price, bd_units, bd_price, bank_account
+
+
+def test_trade_invests_a_surplus_by_default():
+    t0 = date(2023, 4, 29)
+    eq_units, eq_price, bd_units, bd_price, bank_account = _one_equity_portfolio(t0, 500.0)
+
+    eq_units, bd_units, bank_account = trade(t0, bank_account, eq_units, eq_price, bd_units, bd_price)
+
+    assert float(eq_units.loc["XXEQ00000014", t0]) == pytest.approx(15.0)
+    assert float(bank_account[t0].iloc[0]) == pytest.approx(0.0)
+
+
+def test_trade_keeps_a_surplus_as_cash_when_told_not_to_invest_it():
+    # What main does on the last date: the run ends with the cash left as cash
+    t0 = date(2023, 4, 29)
+    eq_units, eq_price, bd_units, bd_price, bank_account = _one_equity_portfolio(t0, 500.0)
+
+    eq_units, bd_units, bank_account = trade(t0, bank_account, eq_units, eq_price, bd_units, bd_price, invest_surplus=False)
+
+    assert float(eq_units.loc["XXEQ00000014", t0]) == pytest.approx(10.0)
+    assert float(bank_account[t0].iloc[0]) == pytest.approx(500.0)
+
+
+def test_trade_still_covers_a_shortfall_when_told_not_to_invest_a_surplus():
+    t0 = date(2023, 4, 29)
+    eq_units, eq_price, bd_units, bd_price, bank_account = _one_equity_portfolio(t0, -300.0)
+
+    eq_units, bd_units, bank_account = trade(t0, bank_account, eq_units, eq_price, bd_units, bd_price, invest_surplus=False)
+
+    assert float(eq_units.loc["XXEQ00000014", t0]) == pytest.approx(7.0)
+    assert float(bank_account[t0].iloc[0]) == pytest.approx(0.0)
 
 
 def test_bond_maturity_is_not_reported_as_loss(maturing_bond: CorpBond):
