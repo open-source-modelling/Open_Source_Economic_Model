@@ -91,9 +91,10 @@ def test_dividend_dates(corp_bond: CorpBond):
     assert dividend_dates[-1] <= corp_bond.maturity_date
 
 
-def test_coupon_dates_stop_at_the_end_of_the_modelling_window(corp_bond: CorpBond):
-    # The bond matures in 2030 but the window closes in 2026. create_single_maturity redeems the
-    # position at par at the window end, so no coupon may fall after it.
+def test_coupon_dates_run_past_the_end_of_the_modelling_window(corp_bond: CorpBond):
+    # The bond matures in 2030 but the window closes in 2026. It is not redeemed at the window
+    # end: its coupons run to maturity and the notional is repaid on the maturity date, so the
+    # bond is priced on its real schedule and is still held, at its market value, on the last date.
     modelling_date = datetime.date(2023, 7, 24)
     end_date = datetime.date(2026, 12, 1)
 
@@ -101,9 +102,9 @@ def test_coupon_dates_stop_at_the_end_of_the_modelling_window(corp_bond: CorpBon
     notional_date = next(iter(corp_bond.create_single_maturity(end_date)))
 
     assert end_date < corp_bond.maturity_date
-    assert coupon_dates
-    assert max(coupon_dates) <= end_date
-    assert max(coupon_dates) <= notional_date
+    assert max(coupon_dates) == corp_bond.maturity_date
+    assert notional_date == corp_bond.maturity_date
+    assert any(coupon_date > end_date for coupon_date in coupon_dates)
 
 
 def test_term_to_maturity(corp_bond: CorpBond):

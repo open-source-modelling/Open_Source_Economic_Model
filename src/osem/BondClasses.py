@@ -96,7 +96,9 @@ class FixedCouponBond:
     def generate_coupon_dates(self, modelling_date: date, end_date: date) -> Iterator[date]:
         """
         Generator yielding the coupon payment dates, counted from the issue date, that fall on or
-        after the modelling date and on or before the earlier of end_date and the maturity date.
+        after the modelling date and on or before the maturity date. Coupons after the end of the
+        modelling window are included: a bond still alive there keeps its whole schedule, so it is
+        priced and calibrated as the bond it is, and still has a market value on the last date.
 
         Parameters
         ----------
@@ -104,8 +106,8 @@ class FixedCouponBond:
         modelling_date: datetime.date
             The earliest date considered.
         end_date: datetime.date
-            The latest date considered. A bond still alive at the end of the modelling window is
-            redeemed there at par by create_single_maturity, so its coupons stop there as well.
+            The end of the modelling window. Not used: the schedule runs to the maturity date.
+            Kept so that existing callers still work.
 
         Returns
         -------
@@ -113,7 +115,7 @@ class FixedCouponBond:
             The date at which the coupon payment occurs
         """
 
-        last_date = min(end_date, self.maturity_date)
+        last_date = self.maturity_date
 
         delta = relativedelta(months=(12 // self.frequency))
         this_date = self.issue_date - delta
@@ -127,8 +129,8 @@ class FixedCouponBond:
 
     def create_single_cash_flows(self, modelling_date: date, end_date: date) -> Dict[date, float]:
         """
-        Create a dictionary of the bond's coupon cash flows. The return dictionary has dates of
-        the cash flows as keys and monetary amounts as values.
+        Create a dictionary of the bond's coupon cash flows, up to its maturity date. The return
+        dictionary has dates of the cash flows as keys and monetary amounts as values.
 
         Parameters
         ----------
@@ -137,7 +139,8 @@ class FixedCouponBond:
         modelling_date: datetime.date
             The date from which the coupon dates are considered.
         end_date: datetime.date
-            The last date that the model considers (end of the modelling window).
+            The end of the modelling window. Not used: coupons run to the maturity date (see
+            generate_coupon_dates).
 
         Returns
         -------
@@ -159,27 +162,26 @@ class FixedCouponBond:
 
     def create_single_maturity(self, end_date: date) -> Dict[date, float]:
         """
-        Create a dictionary with the repayment of the bond's notional. It is paid on the maturity
-        date, or at the end of the modelling window if the bond matures later.
+        Create a dictionary with the repayment of the bond's notional on its maturity date. A bond
+        that matures after the end of the modelling window is not redeemed at par there: it stays
+        in the portfolio and is valued at its market price on the last date.
 
         Parameters
         ----------
         self: FixedCouponBond instance
             The bond position of interest.
         end_date: datetime.date
-            The last date that the model considers (end of the modelling window).
+            The end of the modelling window. Not used: the notional is repaid at maturity. Kept so
+            that existing callers still work.
 
         Returns
         -------
         principals: Dict[date, float]
-            A single entry with the repayment date as the key and the notional amount per unit of
+            A single entry with the maturity date as the key and the notional amount per unit of
             the bond as the value.
         """
 
-        principals: Dict[date, float] = {}
-        terminal_amount = self.notional_amount
-        terminal_date = min(end_date, self.maturity_date)
-        principals.update({terminal_date: terminal_amount})
+        principals: Dict[date, float] = {self.maturity_date: self.notional_amount}
         return principals
 
     def term_to_maturity(self, modelling_date: date)->int:
@@ -270,7 +272,8 @@ class FixedCouponBond:
         modelling_date: date
             The date at which the bond is valued.
         end_date: date
-            The date at which the modelling window closes.
+            The date at which the modelling window closes. The cash flows used are the bond's
+            whole schedule, including any after this date.
         proj_period: int
             Projection year of modelling_date, which selects the projected curve.
         curves: Curves
@@ -543,7 +546,8 @@ class BondPortfolio():
         modelling_date: datetime.date
             The current assumed date inside the model
         end_date: datetime.date
-            The end of the modelling window. No cash flows after this date are considered.
+            The end of the modelling window. Not used: coupons run to each bond's maturity (see
+            generate_coupon_dates).
 
         Returns
         -------
@@ -566,8 +570,8 @@ class BondPortfolio():
     def create_coupon_flows(self, modelling_date: date, end_date: date) -> Dict[str, Dict[date, float]]:
         """
         Create a dictionary with the dates at which the coupons are paid out and the amounts per
-        unit for each bond in the portfolio, for dates on or after the modelling date
-        but not after the end date.
+        unit for each bond in the portfolio, for dates on or after the modelling date and up to
+        each bond's maturity, including dates after the end of the modelling window.
 
         Parameters
         ----------
@@ -576,7 +580,7 @@ class BondPortfolio():
         modelling_date: datetime.date
             The date from which the coupon dates are considered.
         end_date: datetime.date
-            The last date that the model considers (end of the modelling window).
+            The end of the modelling window. Not used: see generate_coupon_dates.
 
         Returns
         -------
@@ -595,15 +599,15 @@ class BondPortfolio():
     def create_maturity_flows(self, terminal_date: date) -> Dict[str, Dict[date, float]]:
         """
         Create a dictionary with the date at which each bond repays its notional and the amount
-        per unit. If the maturity is after the end of the modelling window, the bond repays the
-        notional at the end of the modelling window.
+        per unit. The notional is repaid on the maturity date, even when that is after the end of
+        the modelling window; such a bond is still held on the last date, at its market price.
 
         Parameters
         ----------
         self: BondPortfolio instance
             The BondPortfolio instance with populated portfolio.
         terminal_date: datetime.date
-            The last date that the model considers (end of the modelling window).
+            The end of the modelling window. Not used: see create_single_maturity.
 
         Returns
         -------
@@ -697,8 +701,8 @@ class BondPortfolio():
     def create_maturity_cashflow(self, modelling_date: date) -> Dict[date, float]:
         """
         Add up the notional amounts of all bonds in the portfolio on each maturity date.
-        The amounts are per unit: units held are not applied. Unlike create_maturity_flows, dates
-        are not limited to the modelling window.
+        The amounts are per unit: units held are not applied. Unlike create_maturity_flows, the
+        bonds are added up by date rather than kept apart by asset_id.
 
         Parameters
         ----------

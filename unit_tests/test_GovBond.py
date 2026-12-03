@@ -9,7 +9,7 @@ import pytest
 
 from osem.BondClasses import BondPortfolio, CorpBond, FixedCouponBond, GovBond, bonds_by_asset_id
 from osem.FrequencyClass import Frequency
-from osem.MainLoop import create_cashflow_dataframe
+from osem.MainLoop import create_cashflow_dataframe, find_terminated_positions
 
 
 class FlatCurve:
@@ -147,11 +147,56 @@ def test_notional_repaid_at_maturity(gov_bond: GovBond):
     assert gov_bond.create_single_maturity(END_DATE) == {date(2030, 6, 30): 100}
 
 
-def test_bond_alive_at_the_end_of_the_window_is_redeemed_there(gov_bond: GovBond):
+def test_bond_alive_at_the_end_of_the_window_keeps_its_schedule(gov_bond: GovBond):
+    # Matures in 2030, after a window that closes in 2027: no par redemption at the window end
     end = date(2027, 4, 29)
 
-    assert gov_bond.create_single_maturity(end) == {end: 100}
-    assert max(gov_bond.create_single_cash_flows(T0, end)) == date(2026, 6, 30)
+    assert gov_bond.create_single_maturity(end) == {date(2030, 6, 30): 100}
+    assert list(gov_bond.create_single_cash_flows(T0, end)) == [date(year, 6, 30) for year in range(2023, 2031)]
+
+
+def test_bond_maturing_after_the_window_calibrates_to_the_spread_in_its_price(gov_bond: GovBond):
+    # Priced at a zero spread on its full schedule, as the live government bond file is. Cutting
+    # its flows at the window end and repaying par there used to give a spread far from zero.
+    curve = FlatCurve(0.03)
+    end = date(2027, 4, 29)
+    at_zero_spread = replace(gov_bond, market_price=_price(gov_bond, curve, 0.0))
+
+    spread = at_zero_spread.bisection_spread(
+        x_start=-0.2,
+        x_end=0.2,
+        modelling_date=T0,
+        end_date=end,
+        proj_period=0,
+        curves=curve,
+        precision=1e-8,
+        max_iter=100000,
+    )
+
+    assert spread == pytest.approx(0.0, abs=1e-6)
+
+
+def test_bond_maturing_after_the_window_has_a_market_value_on_the_last_date(gov_bond: GovBond):
+    # Same steps as main.py: flows for the window, then expire those due by the last date and
+    # reprice there. The bond has flows left, so it is not marked as matured and keeps a price.
+    end = date(2027, 4, 29)
+    portfolio = BondPortfolio({gov_bond.asset_id: gov_bond})
+    coupons = portfolio.create_coupon_flows(T0, end)
+    notionals = portfolio.create_maturity_flows(end)
+    cpn_df = create_cashflow_dataframe(coupons, portfolio.unique_dates_profile(coupons))
+    not_df = create_cashflow_dataframe(notionals, portfolio.unique_dates_profile(notionals))
+    price_df, zspread_df, _ = portfolio.init_bond_portfolio_to_dataframe(T0)
+
+    assert find_terminated_positions(portfolio.unique_dates_profile(notionals), end, not_df) == []
+
+    cpn_df = cpn_df.drop(columns=[d for d in cpn_df.columns if d <= end])
+    price_df[end] = price_df[T0]
+    price_df = portfolio.price_bond_portfolio(cpn_df, not_df, 4, FlatCurve(0.03), zspread_df, price_df, end)
+
+    # Coupons of 1 in 2027 to 2030 and 100 in 2030, about 3.2 years away at 3%
+    remaining = [(date(year, 6, 30) - end).days / 365.25 for year in range(2027, 2031)]
+    expected = sum(1.03 ** -t for t in remaining) + 100 * 1.03 ** -remaining[-1]
+    assert price_df[end].loc[gov_bond.asset_id] == pytest.approx(expected)
 
 
 def test_calibrates_to_its_market_price(gov_bond: GovBond):
