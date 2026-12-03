@@ -306,7 +306,7 @@ class Curves:
     def sw_extrapolate(self, m_target: npt.NDArray[np.float64], m_obs: npt.NDArray[np.float64], b: npt.NDArray[np.float64], ufr: float, alpha: float) -> npt.NDArray[np.float64]:
         """"
         SWEXTRAPOLATE Interpolate or/and extrapolate rates for targeted maturities using a Smith-Wilson algorithm.
-        r = sw_extrapolate(m_target,m_obs, b, ufr, alpha) calculates the rates for maturities specified in M_Target using the calibration vector b.
+        r = sw_extrapolate(m_target, m_obs, b, ufr, alpha) calculates the rates for maturities specified in M_Target using the calibration vector b.
         
         Parameters
         ----------
@@ -330,11 +330,12 @@ class Curves:
         
         For more information see https://www.eiopa.europa.eu/sites/default/files/risk_free_interest_rate/12092019-technical_documentation.pdf
         """
-        C = np.identity(m_obs.size)
-        d = np.exp(-np.log(1+ufr) * m_obs)                                                # Calculate vector d described in paragraph 138
-        Q = np.diag(d) @ C                                                             # Matrix Q described in paragraph 139
-        H = self.sw_heart(m_target, m_obs, alpha)                                          # Heart of the Wilson function from paragraph 132
-        p = np.exp(-np.log(1+ufr)* m_target) + np.diag(np.exp(-np.log(1+ufr) * m_target)) @ H @ Q @ b # Discount pricing function for targeted maturities from paragraph 147
+        d = np.exp(-np.log(1+ufr) * m_obs)              # Vector d described in paragraph 138
+        # Q = diag(d) from paragraph 139 is a diagonal matrix, so Q @ b is just d * b
+        H = self.sw_heart(m_target, m_obs, alpha)       # Heart of the Wilson function from paragraph 132
+        p_ufr = np.exp(-np.log(1+ufr) * m_target)       # UFR discount factors of the target maturities
+        # Paragraph 147: p = p_ufr + diag(p_ufr) @ H @ Q @ b, with each diagonal matrix applied as an element-wise product
+        p = p_ufr + p_ufr * (H @ (d * b))
         return p ** (-1/ m_target) -1 # Convert obtained prices to rates and return prices
 
     def g_alfa(self, m_obs: npt.NDArray[np.float64], r_obs: npt.NDArray[np.float64], ufr: float, alpha: float, tau: float) -> float:
