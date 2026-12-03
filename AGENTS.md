@@ -133,7 +133,7 @@ Note: `Configuration` also stores paths for `input_param_no_VA` and `input_sprea
 
 ### Assets
 
-- **Equities:** deterministic growth each period using the fixed per-asset `eq_growth_df[modelling_date]` column; not re-priced via DCF in the loop. Growth is scaled by `time_frac = (current_date - previous_date).days / 365.25`
+- **Equities:** deterministic growth each period using the fixed per-asset `eq_growth_df[modelling_date]` column; not re-priced via DCF in the loop. Growth is scaled by `time_frac = (current_date - previous_date).days / 365.25`. Equities are never sold because the run ends: `main.py` builds no terminal flows, so they are held at market value on the last date (`EquitySharePortfolio.create_terminal_flows` stays for the notebooks and `bisection_growth`)
 - **Bonds:** carry forward `bd_price_df[previous_date]` into the new column, then DCF repricing each period via `price_bond_portfolio` (remaining flows discounted to `current_date` on the year `proj_period + 1` curve); z-spread calibrated once at t0 via `calibrate_bond_portfolio` (stored in `bd_zspread_df`, not on the bond instances). Corporate and government bonds go through all of this together: `main.py` loads both files into one `BondPortfolio`, so they share `cpn_df`, `not_df` and the `bd_*` tables, and their asset ids must not overlap. A bond keeps its whole schedule to maturity, even past `Settings.end_date`: `generate_coupon_dates` and `create_single_maturity` ignore the end date, so the t0 calibration sees the real bond, and a bond still alive at the end of the run is not redeemed at par there but held at its market value on the last date. Flows dated after `end_date` stay in `cpn_df` / `not_df` and only feed the pricing
 
 ### Liabilities
@@ -145,7 +145,7 @@ Selected by `Settings.liability_mode` from `Input/Parameters.csv` (default `cash
 
 ### Trading
 
-- `trade()` in `MainLoop.py` proportionally buys or sells equities and bonds to drive `bank_account` toward zero
+- `trade()` in `MainLoop.py` proportionally buys or sells equities and bonds to drive `bank_account` toward zero. On the last date `main.py` passes `invest_surplus=False`, so a shortfall is still covered by selling but a surplus stays in the bank account and the run ends with the portfolio as held
 - Use `portfolio_market_value()` for combined equity + bond market value at a date (used in `trade()` and `main.py`)
 
 ### Main loop helpers (`MainLoop.py`)
@@ -162,9 +162,9 @@ Selected by `Settings.liability_mode` from `Input/Parameters.csv` (default `cash
 | `portfolio_total_return(start_market_value, end_market_value, asset_income)` | Period total return including asset cash flows received; feeds UL capitalisation. Raises `ValueError` if the start market value is not above 0 |
 | `assets_exhausted(market_value, cash)` | True when trading sold every asset and the bank account is still overdrawn (beyond rounding noise); `main.py` then stops the run |
 | `process_expired_cf` / `process_expired_liab` | Expire cash flows, return cash amount and shrunk DataFrames |
-| `find_terminated_positions` / `liquidate_positions` | Identify equities whose terminal flow expired and bonds whose notional was repaid (call before `process_expired_cf`) and zero their units so the paid-out value is not also kept in MV |
+| `find_terminated_positions` / `liquidate_positions` | Identify positions whose final flow expired (in `main.py`, bonds whose notional was repaid; call before `process_expired_cf`) and zero their units so the paid-out value is not also kept in MV |
 | `calculate_expired_dates` | Internal helper: dates on or before the deadline |
-| `trade` | Proportional buy/sell to balance `bank_account` toward zero |
+| `trade` | Proportional buy/sell to balance `bank_account` toward zero; with `invest_surplus=False` (what `main.py` passes on `Settings.end_date`) it only sells to cover a shortfall and leaves a surplus as cash |
 | `process_unit_linked_period` / `capitalize_policies` / `apply_premiums` / `apply_admin_fees` / `apply_mortality` / `apply_lapse` | Unit-linked period mechanics |
 | `find_policy_exits` / `record_policy_history` | Identify the policies a mortality or lapse step removed, and build the rows of `UL_Policy_History.csv` |
 
@@ -172,11 +172,11 @@ Selected by `Settings.liability_mode` from `Input/Parameters.csv` (default `cash
 
 1. Carry forward `eq_units_df`, `bd_units_df`, `bank_account` (and `company_account` if UL) from `previous_date`; record start cash and start market value
 2. Expire cash flows in sequence, crediting/debiting `bank_account` and logging each to `summary_df`:
-   - Dividends (`div_df`), coupons (`cpn_df`), equity terminal (`ter_df`), bond notional (`not_df`) via `process_expired_cf`
+   - Dividends (`div_df`), coupons (`cpn_df`), bond notional (`not_df`) via `process_expired_cf`; `Terminal cash flow` is recorded as 0, since equities are not sold at the end of the run
    - Liabilities (`liab_df`) via `process_expired_liab` when `liability_mode=cashflow`
-3. Mark-to-market: apply equity growth using `eq_growth_df[modelling_date]` and `time_frac`; carry bond prices forward then reprice via `price_bond_portfolio`; record after-growth MV and the period total return (`portfolio_total_return`, which adds back the dividends, coupons and bond notionals credited in step 2; equity terminal flows are excluded because those equities are still in MV until liquidated in step 5 — matured bonds reprice to zero, so a price-only return would book their redemption as a loss)
+3. Mark-to-market: apply equity growth using `eq_growth_df[modelling_date]` and `time_frac`; carry bond prices forward then reprice via `price_bond_portfolio`; record after-growth MV and the period total return (`portfolio_total_return`, which adds back the dividends, coupons and bond notionals credited in step 2 — matured bonds reprice to zero, so a price-only return would book their redemption as a loss)
 4. If `liability_mode=unit_linked`: `process_unit_linked_period` (capitalize, premiums, fees, mortality, lapse); update `bank_account` and `company_account`; record each policy's value and exit with `record_policy_history`
-5. Liquidate equities whose terminal flow was paid and bonds that matured in step 2 (`liquidate_positions`), record `Cash before trade`, then proportional `trade()`
+5. Liquidate bonds that matured in step 2 (`liquidate_positions`), record `Cash before trade`, then proportional `trade()`; on `Settings.end_date` with `invest_surplus=False`, so surplus cash is not reinvested
 6. Log period-end cash, end market value, the equity and bond split, and the government and corporate bond market values (rows picked with `bd_ptf.asset_ids_of`) to `summary_df`; set `previous_date = current_date`. If `assets_exhausted`, save `Results.csv` up to this date and raise `RuntimeError`: the outflows exceeded the whole portfolio, usually because the assets at the modelling date are too small for the liabilities. Otherwise advance `proj_period`
 
 After the loop, `main.py` saves `Results.csv` (and `UL_Policy_History.csv` in `unit_linked` mode), then calls `create_report`.
@@ -405,14 +405,14 @@ Do not introduce PascalCase or camelCase for a new function or method, even to v
 | `Start cash` / `End cash` | Bank account at period start/end |
 | `Start market value` / `After growth market value` / `End market value` | Portfolio MV before flows, after growth, after trading |
 | `Portfolio return` | Total return: (after-growth MV + dividends + coupons + bond notionals received in the period) / previous end MV − 1, via `portfolio_total_return` |
-| `Dividend cash flow` / `Coupon cash flow` / `Terminal cash flow` / `Notional cash flow` | Expired asset cash flows credited to bank account; coupons and notionals include corporate and government bonds |
+| `Dividend cash flow` / `Coupon cash flow` / `Terminal cash flow` / `Notional cash flow` | Expired asset cash flows credited to bank account; coupons and notionals include corporate and government bonds. `Terminal cash flow` is always 0: equities are no longer sold at the end of the run, and the column is kept so the layout of `Results.csv` does not change |
 | `Liability cash flow` | Expired liability outflow (cashflow mode; stored as negative of cash debited) |
 | `UL gross premium cash flow` / `UL entry fee cash flow` / `UL admin fee cash flow` | Unit-linked premium and fee flows (UL mode) |
 | `UL mortality cash flow` / `UL lapse cash flow` | Liquidation outflows (negative; UL mode) |
 | `UL reserve` / `Company account` | Active policy MV sum; insurer fee balance |
 | `UL policies in force` / `UL deaths` / `UL lapses` | Policy counts (UL mode) |
 | `Equity market value` / `Bond market value` | End-of-period MV by asset class; they add up to `End market value`. `Bond market value` covers corporate and government bonds together |
-| `Cash before trade` | Bank account just before `trade()`; negative means assets are sold, positive means they are bought |
+| `Cash before trade` | Bank account just before `trade()`; negative means assets are sold, positive means they are bought (except on the last date, when a surplus stays as `End cash`) |
 | `Remaining liability payments` | Undiscounted liability flows not yet expired (cashflow mode) |
 | `UL return credited` | Portfolio return credited to policy accounts (UL mode) |
 | `Government bond market value` | End-of-period MV of the government bonds, which is part of `Bond market value`; zero when `ALM.ini` names no government bond file |
