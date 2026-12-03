@@ -339,7 +339,7 @@ def test_main_ends_with_the_portfolio_still_held(tmp_path, monkeypatch, mode):
     last = results.iloc[-1]
     assert last["Equity market value"] > 0
     assert last["Bond market value"] > 0
-    assert (results["Terminal cash flow"].fillna(0.0) == 0.0).all()
+    assert "Terminal cash flow" not in results.columns
     # A surplus on the last date is kept as cash, never invested; a shortfall is still covered
     assert last["End cash"] >= -1e-6
     assert last["End market value"] + last["End cash"] > 0
