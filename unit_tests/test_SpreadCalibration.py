@@ -28,7 +28,6 @@ class FlatCurve:
 
 
 T0 = date(2023, 4, 29)
-END_DATE = date(2033, 4, 29)
 X_START, X_END = -0.2, 0.2
 PRECISION = 1e-8
 
@@ -63,8 +62,8 @@ def bond() -> CorpBond:
 
 def _price(bond: CorpBond, curve: FlatCurve, spread: float) -> float:
     return bond.price_bond(
-        bond.create_single_cash_flows(T0, END_DATE),
-        bond.create_single_maturity(END_DATE),
+        bond.create_single_cash_flows(T0),
+        bond.create_single_maturity(),
         T0,
         0,
         curve,
@@ -77,7 +76,6 @@ def _calibrate(bond: CorpBond, curve: FlatCurve) -> float:
         x_start=X_START,
         x_end=X_END,
         modelling_date=T0,
-        end_date=END_DATE,
         proj_period=0,
         curves=curve,
         precision=PRECISION,

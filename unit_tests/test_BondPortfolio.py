@@ -151,8 +151,7 @@ def test_create_coupon_dates_single_bond(corp_bond_1: CorpBond):
     corporate_bond_portfolio = BondPortfolio()
     corporate_bond_portfolio.add(corp_bond_1)
     modelling_date = datetime.date(2015, 6, 1)
-    end_date = datetime.date(2056, 6, 1)
-    coupon_dates = corporate_bond_portfolio.create_aggregate_coupon_dates(modelling_date, end_date)
+    coupon_dates = corporate_bond_portfolio.create_aggregate_coupon_dates(modelling_date)
     coupon_amount_manual = corp_bond_1.coupon_amount()
 
     assert datetime.date(2023, 6, 1) in coupon_dates
@@ -168,8 +167,7 @@ def test_create_coupon_dates_two_bonds(corp_bond_1: CorpBond, corp_bond_2: CorpB
     corporate_bond_portfolio.add(corp_bond_1)
     corporate_bond_portfolio.add(corp_bond_2)
     modelling_date = datetime.date(2023, 6, 1)
-    end_date = datetime.date(2023, 12, 1)
-    coupon_dates = corporate_bond_portfolio.create_aggregate_coupon_dates(modelling_date, end_date)
+    coupon_dates = corporate_bond_portfolio.create_aggregate_coupon_dates(modelling_date)
 
     assert datetime.date(2023, 6, 1) in coupon_dates
     assert coupon_dates[datetime.date(2023, 6, 1)] == corp_bond_1.coupon_amount() + corp_bond_2.coupon_amount()

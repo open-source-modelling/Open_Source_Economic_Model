@@ -145,11 +145,10 @@ def test_bond_maturity_is_not_reported_as_loss(maturing_bond: CorpBond):
     """
     t0 = date(2023, 4, 29)
     t1 = date(2024, 4, 29)
-    end_date = date(2033, 4, 29)
 
     bd_ptf = BondPortfolio({maturing_bond.asset_id: maturing_bond})
-    cpn_flows = bd_ptf.create_coupon_flows(modelling_date=t0, end_date=end_date)
-    not_flows = bd_ptf.create_maturity_flows(terminal_date=end_date)
+    cpn_flows = bd_ptf.create_coupon_flows(modelling_date=t0)
+    not_flows = bd_ptf.create_maturity_flows()
     unique_cpn_dates = bd_ptf.unique_dates_profile(cpn_flows)
     unique_not_dates = bd_ptf.unique_dates_profile(not_flows)
     cpn_df = create_cashflow_dataframe(cf_dict=cpn_flows, unique_dates=unique_cpn_dates)
