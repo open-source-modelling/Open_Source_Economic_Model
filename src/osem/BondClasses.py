@@ -93,7 +93,7 @@ class FixedCouponBond:
         coupon_size = self.coupon_rate * self.notional_amount
         return coupon_size
 
-    def generate_coupon_dates(self, modelling_date: date, end_date: date) -> Iterator[date]:
+    def generate_coupon_dates(self, modelling_date: date) -> Iterator[date]:
         """
         Generator yielding the coupon payment dates, counted from the issue date, that fall on or
         after the modelling date and on or before the maturity date. Coupons after the end of the
@@ -105,9 +105,6 @@ class FixedCouponBond:
         self: FixedCouponBond instance
         modelling_date: datetime.date
             The earliest date considered.
-        end_date: datetime.date
-            The end of the modelling window. Not used: the schedule runs to the maturity date.
-            Kept so that existing callers still work.
 
         Returns
         -------
@@ -127,7 +124,7 @@ class FixedCouponBond:
                 yield this_date
 
 
-    def create_single_cash_flows(self, modelling_date: date, end_date: date) -> Dict[date, float]:
+    def create_single_cash_flows(self, modelling_date: date) -> Dict[date, float]:
         """
         Create a dictionary of the bond's coupon cash flows, up to its maturity date. The return
         dictionary has dates of the cash flows as keys and monetary amounts as values.
@@ -138,9 +135,6 @@ class FixedCouponBond:
             The bond position of interest.
         modelling_date: datetime.date
             The date from which the coupon dates are considered.
-        end_date: datetime.date
-            The end of the modelling window. Not used: coupons run to the maturity date (see
-            generate_coupon_dates).
 
         Returns
         -------
@@ -150,7 +144,7 @@ class FixedCouponBond:
 
         coupon_size = 0
         coupons: Dict[date, float] = {}
-        for coupon_date in self.generate_coupon_dates(modelling_date, end_date):
+        for coupon_date in self.generate_coupon_dates(modelling_date):
             if coupon_date in coupons:  # If two cash flows on same date
                 pass
                 # dividends[dividend_date] = dividend_amount + dividends[dividend_date]
@@ -160,7 +154,7 @@ class FixedCouponBond:
         return coupons
 
 
-    def create_single_maturity(self, end_date: date) -> Dict[date, float]:
+    def create_single_maturity(self) -> Dict[date, float]:
         """
         Create a dictionary with the repayment of the bond's notional on its maturity date. A bond
         that matures after the end of the modelling window is not redeemed at par there: it stays
@@ -170,9 +164,6 @@ class FixedCouponBond:
         ----------
         self: FixedCouponBond instance
             The bond position of interest.
-        end_date: datetime.date
-            The end of the modelling window. Not used: the notional is repaid at maturity. Kept so
-            that existing callers still work.
 
         Returns
         -------
@@ -256,7 +247,7 @@ class FixedCouponBond:
         disc_value: float = float(np.sum(nodisc_value))
         return disc_value
 
-    def bisection_spread(self, x_start: float, x_end:float, modelling_date:date, end_date:date, proj_period:int, curves: Curves, precision: float, max_iter:int)->float:
+    def bisection_spread(self, x_start: float, x_end:float, modelling_date:date, proj_period:int, curves: Curves, precision: float, max_iter:int)->float:
         """
         Bisection root finding algorithm for finding the spread at which the bond's cash flows,
         discounted with the risk free curve plus that spread, equal its market price.
@@ -271,9 +262,6 @@ class FixedCouponBond:
             The upper bound of the spread. Ex. x_end = 0.2
         modelling_date: date
             The date at which the bond is valued.
-        end_date: date
-            The date at which the modelling window closes. The cash flows used are the bond's
-            whole schedule, including any after this date.
         proj_period: int
             Projection year of modelling_date, which selects the projected curve.
         curves: Curves
@@ -296,12 +284,12 @@ class FixedCouponBond:
             If the calibration has not converged after max_iter iterations
         """
 
-        dividends = self.create_single_cash_flows(modelling_date, end_date)
-        terminal = self.create_single_maturity(end_date)
+        dividends = self.create_single_cash_flows(modelling_date)
+        terminal = self.create_single_maturity()
         y_start = self.price_bond(dividends, terminal, modelling_date, proj_period, curves, x_start) - self.market_price
 
-        dividends = self.create_single_cash_flows(modelling_date, end_date)
-        terminal = self.create_single_maturity(end_date)
+        dividends = self.create_single_cash_flows(modelling_date)
+        terminal = self.create_single_maturity()
         y_end = self.price_bond(dividends, terminal, modelling_date, proj_period, curves, x_end) - self.market_price
 
         if np.abs(y_start) < precision:
@@ -327,8 +315,8 @@ class FixedCouponBond:
         while i_iter <= max_iter:
             x_mid = (x_end + x_start) / 2  # calculate mid-point
 
-            dividends = self.create_single_cash_flows(modelling_date, end_date)
-            terminal = self.create_single_maturity(end_date)
+            dividends = self.create_single_cash_flows(modelling_date)
+            terminal = self.create_single_maturity()
             y_mid = self.price_bond(dividends, terminal, modelling_date, proj_period, curves, x_mid) - self.market_price
             if (y_mid == 0 or (x_end - x_start) / 2 < precision):  # Solution found
                 return x_mid
@@ -534,7 +522,7 @@ class BondPortfolio():
         """
         return [asset_id for asset_id, bond in self.bonds.items() if isinstance(bond, bond_type)]
 
-    def create_aggregate_coupon_dates(self, modelling_date:date, end_date:date) -> Dict[date, float]:
+    def create_aggregate_coupon_dates(self, modelling_date:date) -> Dict[date, float]:
         """
         Add up the coupons of all bonds in the portfolio on each payment date, for dates
         on or after the modelling date. The amounts are per unit: units held are not applied.
@@ -545,9 +533,6 @@ class BondPortfolio():
             The BondPortfolio instance with populated initial portfolio.
         modelling_date: datetime.date
             The current assumed date inside the model
-        end_date: datetime.date
-            The end of the modelling window. Not used: coupons run to each bond's maturity (see
-            generate_coupon_dates).
 
         Returns
         -------
@@ -560,14 +545,14 @@ class BondPortfolio():
         coupon_date: date
         for asset_id in self.bonds:
             bond = self.bonds[asset_id]
-            for coupon_date in bond.generate_coupon_dates(modelling_date, end_date):
+            for coupon_date in bond.generate_coupon_dates(modelling_date):
                 if coupon_date in coupons:
                     coupons[coupon_date] += bond.coupon_amount()
                 else:
                     coupons.update({coupon_date:bond.coupon_amount()})
         return coupons
 
-    def create_coupon_flows(self, modelling_date: date, end_date: date) -> Dict[str, Dict[date, float]]:
+    def create_coupon_flows(self, modelling_date: date) -> Dict[str, Dict[date, float]]:
         """
         Create a dictionary with the dates at which the coupons are paid out and the amounts per
         unit for each bond in the portfolio, for dates on or after the modelling date and up to
@@ -579,8 +564,6 @@ class BondPortfolio():
             The BondPortfolio instance with populated initial portfolio.
         modelling_date: datetime.date
             The date from which the coupon dates are considered.
-        end_date: datetime.date
-            The end of the modelling window. Not used: see generate_coupon_dates.
 
         Returns
         -------
@@ -592,11 +575,11 @@ class BondPortfolio():
         bond: FixedCouponBond
         for asset_id in self.bonds:
             bond = self.bonds[asset_id]  # Select one asset position
-            coupons = bond.create_single_cash_flows(modelling_date, end_date)
+            coupons = bond.create_single_cash_flows(modelling_date)
             all_coupons[asset_id] = coupons
         return all_coupons
 
-    def create_maturity_flows(self, terminal_date: date) -> Dict[str, Dict[date, float]]:
+    def create_maturity_flows(self) -> Dict[str, Dict[date, float]]:
         """
         Create a dictionary with the date at which each bond repays its notional and the amount
         per unit. The notional is repaid on the maturity date, even when that is after the end of
@@ -606,8 +589,6 @@ class BondPortfolio():
         ----------
         self: BondPortfolio instance
             The BondPortfolio instance with populated portfolio.
-        terminal_date: datetime.date
-            The end of the modelling window. Not used: see create_single_maturity.
 
         Returns
         -------
@@ -622,7 +603,7 @@ class BondPortfolio():
 
         for asset_id in self.bonds:
             bond = self.bonds[asset_id]
-            principals = bond.create_single_maturity(terminal_date)
+            principals = bond.create_single_maturity()
             all_maturity[asset_id]=principals
         return all_maturity
 
@@ -698,7 +679,7 @@ class BondPortfolio():
         return market_price, zspread, units
 
 
-    def create_maturity_cashflow(self, modelling_date: date) -> Dict[date, float]:
+    def create_maturity_cashflow(self) -> Dict[date, float]:
         """
         Add up the notional amounts of all bonds in the portfolio on each maturity date.
         The amounts are per unit: units held are not applied. Unlike create_maturity_flows, the
@@ -707,8 +688,6 @@ class BondPortfolio():
         Parameters
         ----------
         self: BondPortfolio instance
-        modelling_date: date
-            Not used in the calculation.
 
         Returns
         -------
@@ -788,7 +767,6 @@ class BondPortfolio():
                 x_start=-0.2,
                 x_end=0.2,
                 modelling_date=settings.modelling_date,
-                end_date=settings.end_date,
                 proj_period=proj_period,
                 curves=curves,
                 precision=1e-8,

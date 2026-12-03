@@ -151,8 +151,7 @@ def test_create_coupon_dates_single_bond(corp_bond_1: CorpBond):
     corporate_bond_portfolio = BondPortfolio()
     corporate_bond_portfolio.add(corp_bond_1)
     modelling_date = datetime.date(2015, 6, 1)
-    end_date = datetime.date(2056, 6, 1)
-    coupon_dates = corporate_bond_portfolio.create_aggregate_coupon_dates(modelling_date, end_date)
+    coupon_dates = corporate_bond_portfolio.create_aggregate_coupon_dates(modelling_date)
     coupon_amount_manual = corp_bond_1.coupon_amount()
 
     assert datetime.date(2023, 6, 1) in coupon_dates
@@ -168,8 +167,7 @@ def test_create_coupon_dates_two_bonds(corp_bond_1: CorpBond, corp_bond_2: CorpB
     corporate_bond_portfolio.add(corp_bond_1)
     corporate_bond_portfolio.add(corp_bond_2)
     modelling_date = datetime.date(2023, 6, 1)
-    end_date = datetime.date(2023, 12, 1)
-    coupon_dates = corporate_bond_portfolio.create_aggregate_coupon_dates(modelling_date, end_date)
+    coupon_dates = corporate_bond_portfolio.create_aggregate_coupon_dates(modelling_date)
 
     assert datetime.date(2023, 6, 1) in coupon_dates
     assert coupon_dates[datetime.date(2023, 6, 1)] == corp_bond_1.coupon_amount() + corp_bond_2.coupon_amount()
@@ -179,8 +177,7 @@ def test_create_coupon_dates_two_bonds(corp_bond_1: CorpBond, corp_bond_2: CorpB
 def test_create_maturity_cashflow_single_bond(corp_bond_1: CorpBond):
     corporate_bond_portfolio = BondPortfolio()
     corporate_bond_portfolio.add(corp_bond_1)
-    modelling_date = datetime.date(2023, 6, 1)
-    maturity_cashflow = corporate_bond_portfolio.create_maturity_cashflow(modelling_date)
+    maturity_cashflow = corporate_bond_portfolio.create_maturity_cashflow()
     assert len(maturity_cashflow) == 1
     assert maturity_cashflow[corp_bond_1.maturity_date] == corp_bond_1.notional_amount
 
@@ -189,8 +186,7 @@ def test_create_maturity_cashflow_multiple_bonds(corp_bond_1: CorpBond, corp_bon
     corporate_bond_portfolio = BondPortfolio()
     corporate_bond_portfolio.add(corp_bond_1)
     corporate_bond_portfolio.add(corp_bond_2)
-    modelling_date = datetime.date(2023, 6, 1)
-    maturity_cashflow = corporate_bond_portfolio.create_maturity_cashflow(modelling_date)
+    maturity_cashflow = corporate_bond_portfolio.create_maturity_cashflow()
     assert len(maturity_cashflow) == 2
     assert corp_bond_1.maturity_date in maturity_cashflow
 
@@ -202,8 +198,7 @@ def test_create_maturity_cashflow_sums_notionals_on_same_date(corp_bond_1: CorpB
     corporate_bond_portfolio.add(corp_bond_1)
     corporate_bond_portfolio.add(corp_bond_2)
     corporate_bond_portfolio.add(same_maturity_bond)
-    modelling_date = datetime.date(2023, 6, 1)
-    maturity_cashflow = corporate_bond_portfolio.create_maturity_cashflow(modelling_date)
+    maturity_cashflow = corporate_bond_portfolio.create_maturity_cashflow()
 
     assert len(maturity_cashflow) == 2
     assert maturity_cashflow[corp_bond_1.maturity_date] == corp_bond_1.notional_amount + same_maturity_bond.notional_amount
@@ -216,8 +211,7 @@ def test_create_maturity_cashflow_from_dict(corp_bond_1: CorpBond, corp_bond_2: 
     corp_dict.update({corp_bond_1.asset_id: corp_bond_1})
     corp_dict.update({corp_bond_2.asset_id: corp_bond_2})
     corporate_bond_portfolio = BondPortfolio(bonds=corp_dict)
-    modelling_date = datetime.date(2023, 6, 1)
-    maturity_cashflow = corporate_bond_portfolio.create_maturity_cashflow(modelling_date)
+    maturity_cashflow = corporate_bond_portfolio.create_maturity_cashflow()
     assert len(maturity_cashflow) == 2
     assert corp_bond_1.maturity_date in maturity_cashflow
     assert corp_bond_2.maturity_date in maturity_cashflow

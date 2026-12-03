@@ -200,8 +200,8 @@ def main() -> None:
     # No terminal flows: equities are not sold at the end of the run but held at market value
 
     logger.info("Create dictionary of cash flows and dates for corporate and government bonds")
-    cpn_flows = bd_ptf.create_coupon_flows(modelling_date=settings.modelling_date, end_date=settings.end_date)
-    not_flows = bd_ptf.create_maturity_flows(terminal_date=settings.end_date)
+    cpn_flows = bd_ptf.create_coupon_flows(modelling_date=settings.modelling_date)
+    not_flows = bd_ptf.create_maturity_flows()
 
     logger.info("Find all asset cash flow dates for equities")
     unique_div_dates = eq_ptf.unique_dates_profile(div_dict)

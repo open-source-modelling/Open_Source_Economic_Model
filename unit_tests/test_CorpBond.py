@@ -84,8 +84,7 @@ def test_coupon_amount(corp_bond: CorpBond):
 
 def test_dividend_dates(corp_bond: CorpBond):
     modelling_date = datetime.date(2023, 7, 24)
-    end_date = datetime.date(2031, 12, 1)
-    dividend_dates = list(corp_bond.generate_coupon_dates(modelling_date, end_date))
+    dividend_dates = list(corp_bond.generate_coupon_dates(modelling_date))
     assert dividend_dates[0] == datetime.date(2023, 9, 1)
     assert dividend_dates[1] == datetime.date(2023, 12, 1)
     assert dividend_dates[-1] <= corp_bond.maturity_date
@@ -98,8 +97,8 @@ def test_coupon_dates_run_past_the_end_of_the_modelling_window(corp_bond: CorpBo
     modelling_date = datetime.date(2023, 7, 24)
     end_date = datetime.date(2026, 12, 1)
 
-    coupon_dates = list(corp_bond.generate_coupon_dates(modelling_date, end_date))
-    notional_date = next(iter(corp_bond.create_single_maturity(end_date)))
+    coupon_dates = list(corp_bond.generate_coupon_dates(modelling_date))
+    notional_date = next(iter(corp_bond.create_single_maturity()))
 
     assert end_date < corp_bond.maturity_date
     assert max(coupon_dates) == corp_bond.maturity_date

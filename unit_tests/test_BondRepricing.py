@@ -29,7 +29,6 @@ class RecordingFlatCurve:
 
 T0 = date(2023, 4, 29)
 T1 = date(2024, 4, 29)  # first projection date, one year after T0
-END_DATE = date(2033, 4, 29)
 
 
 @pytest.fixture
@@ -58,8 +57,8 @@ def par_bond() -> CorpBond:
 def _reprice_at_first_projection_date(bond: CorpBond, curve: RecordingFlatCurve) -> pd.DataFrame:
     """Run the main-loop steps for the bond up to repricing at T1 (projection year 1)."""
     bd_ptf = BondPortfolio({bond.asset_id: bond})
-    cpn_flows = bd_ptf.create_coupon_flows(modelling_date=T0, end_date=END_DATE)
-    not_flows = bd_ptf.create_maturity_flows(terminal_date=END_DATE)
+    cpn_flows = bd_ptf.create_coupon_flows(modelling_date=T0)
+    not_flows = bd_ptf.create_maturity_flows()
     unique_cpn_dates = bd_ptf.unique_dates_profile(cpn_flows)
     unique_not_dates = bd_ptf.unique_dates_profile(not_flows)
     cpn_df = create_cashflow_dataframe(cf_dict=cpn_flows, unique_dates=unique_cpn_dates)
@@ -109,8 +108,8 @@ def test_repricing_discounts_from_valuation_date(par_bond: CorpBond):
 def test_price_bond_at_modelling_date_unchanged(par_bond: CorpBond):
     # At the modelling date the valuation date and modelling date coincide, so the
     # t0 z-spread calibration path (bisection_spread) prices exactly as before.
-    coupons = par_bond.create_single_cash_flows(T0, END_DATE)
-    notional = par_bond.create_single_maturity(END_DATE)
+    coupons = par_bond.create_single_cash_flows(T0)
+    notional = par_bond.create_single_maturity()
     curve = RecordingFlatCurve(0.03)
 
     price = par_bond.price_bond(coupons, notional, T0, 0, curve, 0.0)

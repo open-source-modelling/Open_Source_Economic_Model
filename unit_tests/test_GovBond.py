@@ -24,7 +24,6 @@ class FlatCurve:
 
 
 T0 = date(2023, 4, 29)
-END_DATE = date(2073, 4, 29)
 
 
 @pytest.fixture
@@ -69,8 +68,8 @@ def corp_bond() -> CorpBond:
 
 def _price(bond: FixedCouponBond, curve: FlatCurve, spread: float) -> float:
     return bond.price_bond(
-        bond.create_single_cash_flows(T0, END_DATE),
-        bond.create_single_maturity(END_DATE),
+        bond.create_single_cash_flows(T0),
+        bond.create_single_maturity(),
         T0,
         0,
         curve,
@@ -83,7 +82,6 @@ def _calibrate(bond: FixedCouponBond, curve: FlatCurve) -> float:
         x_start=-0.2,
         x_end=0.2,
         modelling_date=T0,
-        end_date=END_DATE,
         proj_period=0,
         curves=curve,
         precision=1e-8,
@@ -137,36 +135,33 @@ def test_rejects_empty_issuer_country(gov_bond: GovBond, issuer_country: str):
 
 
 def test_coupon_dates_and_amounts(gov_bond: GovBond):
-    coupons = gov_bond.create_single_cash_flows(T0, END_DATE)
+    coupons = gov_bond.create_single_cash_flows(T0)
 
     assert list(coupons) == [date(year, 6, 30) for year in range(2023, 2031)]
     assert all(amount == pytest.approx(1.0) for amount in coupons.values())
 
 
 def test_notional_repaid_at_maturity(gov_bond: GovBond):
-    assert gov_bond.create_single_maturity(END_DATE) == {date(2030, 6, 30): 100}
+    assert gov_bond.create_single_maturity() == {date(2030, 6, 30): 100}
 
 
 def test_bond_alive_at_the_end_of_the_window_keeps_its_schedule(gov_bond: GovBond):
-    # Matures in 2030, after a window that closes in 2027: no par redemption at the window end
-    end = date(2027, 4, 29)
-
-    assert gov_bond.create_single_maturity(end) == {date(2030, 6, 30): 100}
-    assert list(gov_bond.create_single_cash_flows(T0, end)) == [date(year, 6, 30) for year in range(2023, 2031)]
+    # Matures in 2030. The schedule takes no end date, so a window that closes earlier (2027, say)
+    # cannot cut it: no par redemption at the window end, coupons and notional run to maturity
+    assert gov_bond.create_single_maturity() == {date(2030, 6, 30): 100}
+    assert list(gov_bond.create_single_cash_flows(T0)) == [date(year, 6, 30) for year in range(2023, 2031)]
 
 
 def test_bond_maturing_after_the_window_calibrates_to_the_spread_in_its_price(gov_bond: GovBond):
     # Priced at a zero spread on its full schedule, as the live government bond file is. Cutting
     # its flows at the window end and repaying par there used to give a spread far from zero.
     curve = FlatCurve(0.03)
-    end = date(2027, 4, 29)
     at_zero_spread = replace(gov_bond, market_price=_price(gov_bond, curve, 0.0))
 
     spread = at_zero_spread.bisection_spread(
         x_start=-0.2,
         x_end=0.2,
         modelling_date=T0,
-        end_date=end,
         proj_period=0,
         curves=curve,
         precision=1e-8,
@@ -181,8 +176,8 @@ def test_bond_maturing_after_the_window_has_a_market_value_on_the_last_date(gov_
     # reprice there. The bond has flows left, so it is not marked as matured and keeps a price.
     end = date(2027, 4, 29)
     portfolio = BondPortfolio({gov_bond.asset_id: gov_bond})
-    coupons = portfolio.create_coupon_flows(T0, end)
-    notionals = portfolio.create_maturity_flows(end)
+    coupons = portfolio.create_coupon_flows(T0)
+    notionals = portfolio.create_maturity_flows()
     cpn_df = create_cashflow_dataframe(coupons, portfolio.unique_dates_profile(coupons))
     not_df = create_cashflow_dataframe(notionals, portfolio.unique_dates_profile(notionals))
     price_df, zspread_df, _ = portfolio.init_bond_portfolio_to_dataframe(T0)
@@ -218,11 +213,11 @@ def test_bond_priced_above_the_risk_free_curve_gets_a_negative_spread(gov_bond: 
 
 def test_portfolio_prices_corporate_and_government_bonds_together(gov_bond: GovBond, corp_bond: CorpBond):
     portfolio = BondPortfolio({corp_bond.asset_id: corp_bond, gov_bond.asset_id: gov_bond})
-    settings = SimpleNamespace(modelling_date=T0, end_date=END_DATE)
+    settings = SimpleNamespace(modelling_date=T0)
     curve = FlatCurve(0.03)
 
-    coupons = portfolio.create_coupon_flows(T0, END_DATE)
-    notionals = portfolio.create_maturity_flows(END_DATE)
+    coupons = portfolio.create_coupon_flows(T0)
+    notionals = portfolio.create_maturity_flows()
     assert set(coupons) == set(notionals) == {corp_bond.asset_id, gov_bond.asset_id}
 
     price_df, zspread_df, units_df = portfolio.init_bond_portfolio_to_dataframe(T0)
