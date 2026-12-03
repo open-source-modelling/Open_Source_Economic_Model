@@ -156,6 +156,7 @@ Selected by `Settings.liability_mode` from `Input/Parameters.csv` (default `cash
 | `create_liabilities_df(liabilities)` | Build liability cash-flow DataFrame from `Liability`, adding up amounts on a repeated date |
 | `set_dates_of_interest(modelling_date, end_date)` | Annual projection date schedule (anniversaries of the modelling date, last one = `end_date`) |
 | `sum_series(values)` | Add up a Series in order, keeping NaN visible in the total (`Series.sum` would skip it) |
+| `running_total(values)` | Plain running total in index order (no compensated summation); used for the unit-linked premium and fee totals so they match the per-policy loop they replaced |
 | `portfolio_market_value(eq_price, eq_units, bd_price, bd_units, as_of)` | Total invested assets MV at a date column |
 | `holdings_market_value(price, units, as_of)` | MV of the holdings in the given price and units tables at a date column; pass one asset class's tables to get that class's MV |
 | `remaining_liability_payments(cash_flows)` | Undiscounted total of liability flows not yet expired |
@@ -280,6 +281,7 @@ When adding a new date column in the loop, carry forward from `previous_date`, t
   ```
 
 - Use `portfolio_market_value()` for combined MV; do not add new inline `sum(...)` in `main.py` or `trade()`. For other Series totals in `MainLoop.py`, use `sum_series()`.
+- The unit-linked policy steps (`capitalize_policies`, `apply_premiums`, `apply_admin_fees`) work on whole columns. Do not go back to one `.loc[policy_id, date]` write per policy: with tens of thousands of policies that was about half of a run's time
 
 ### Class and file naming
 

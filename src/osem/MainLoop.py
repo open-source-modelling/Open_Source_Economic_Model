@@ -10,6 +10,31 @@ from osem.SocietyClass import Society
 from osem.LiabilityClasses import Liability
 from osem.UnitLinkedClasses import PolicyExit, UnitLinkedFund, UnitLinkedPolicy
 
+def running_total(values: pd.Series) -> float:
+    """
+    Add the values one at a time in index order, as a plain running total.
+
+    Unlike sum_series, this does not use the compensated summation of Python's sum (3.12 and
+    later), so it gives exactly the total of a `total += value` loop over the sorted index. The
+    unit-linked premium and fee totals use it to keep the results they had when they were
+    computed policy by policy.
+
+    Parameters
+    ----------
+    values: pd.Series
+        The values to add up
+
+    Returns
+    -------
+    float
+        The running total, 0.0 for an empty Series
+    """
+    total = 0.0
+    for value in cast(List[float], values.sort_index().tolist()):
+        total += value
+    return total
+
+
 def sum_series(values: pd.Series) -> float:
     """
     Add up the values of a Series in order. Used instead of Series.sum, which skips missing
@@ -458,11 +483,12 @@ def capitalize_policies(
         Updated mv_df and gv_df.
     """
     factor = 1.0 + portfolio_return
-    policy_id: int
-    for policy_id in sorted(mv_df.index):
-        mv_df.loc[policy_id, current_date] = float(mv_df[current_date].loc[policy_id]) * factor
-        if policies[policy_id].is_guaranteed: # Only capitalize GV if the policy is guaranteed
-            gv_df.loc[policy_id, current_date] = float(gv_df[current_date].loc[policy_id]) * factor
+    # One operation per column, not one .loc write per policy: the per-policy arithmetic is the
+    # same, so the values are identical, but a cell-by-cell write costs a full pandas lookup each
+    mv_df[current_date] = mv_df[current_date] * factor
+    # Only capitalize GV if the policy is guaranteed
+    guaranteed = np.fromiter((policies[policy_id].is_guaranteed for policy_id in gv_df.index), dtype=bool, count=len(gv_df.index))
+    gv_df.loc[guaranteed, current_date] = gv_df.loc[guaranteed, current_date] * factor
     return mv_df, gv_df
 
 
@@ -494,19 +520,13 @@ def apply_premiums(
     tuple[pd.DataFrame, pd.DataFrame, float, float]
         Updated mv_df, premium_df, total gross premium, and total entry fee.
     """
-    gross_total = 0.0
-    entry_total = 0.0
-    policy_id: int
-    for policy_id in sorted(mv_df.index):
-        prev_premium = float(premium_df[current_date].loc[policy_id])
-        gross = prev_premium * ((1.0 + fund.premium_growth) ** time)
-        entry = gross * fund.entry_fee
-        net = gross - entry
-        premium_df.loc[policy_id, current_date] = gross
-        mv_df.loc[policy_id, current_date] = float(mv_df[current_date].loc[policy_id]) + net
-        gross_total += gross
-        entry_total += entry
-    return mv_df, premium_df, gross_total, entry_total
+    # Whole-column operations (see capitalize_policies). The totals are a running sum in policy id
+    # order, as the per-policy loop this replaced kept them, so they round exactly the same way.
+    gross = premium_df.loc[mv_df.index, current_date] * ((1.0 + fund.premium_growth) ** time)
+    entry = gross * fund.entry_fee
+    premium_df.loc[mv_df.index, current_date] = gross
+    mv_df[current_date] = mv_df[current_date] + (gross - entry)
+    return mv_df, premium_df, running_total(gross), running_total(entry)
 
 
 def apply_admin_fees(
@@ -535,13 +555,10 @@ def apply_admin_fees(
         Updated mv_df and total admin fee cash.
     """
     fee_factor = 1.0 - ((1.0 - fund.admin_fee) ** time)
-    admin_total = 0.0
-    for policy_id in sorted(mv_df.index):
-        mv = float(mv_df[current_date].loc[policy_id])
-        fee = mv * fee_factor
-        mv_df.loc[policy_id, current_date] = mv - fee
-        admin_total += fee
-    return mv_df, admin_total
+    # Whole-column operations, totals in policy id order (see apply_premiums)
+    fee = mv_df[current_date] * fee_factor
+    mv_df[current_date] = mv_df[current_date] - fee
+    return mv_df, running_total(fee)
 
 
 def apply_mortality(
