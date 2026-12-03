@@ -173,7 +173,7 @@ Selected by `Settings.liability_mode` from `Input/Parameters.csv` (default `cash
 
 1. Carry forward `eq_units_df`, `bd_units_df`, `bank_account` (and `company_account` if UL) from `previous_date`; record start cash and start market value
 2. Expire cash flows in sequence, crediting/debiting `bank_account` and logging each to `summary_df`:
-   - Dividends (`div_df`), coupons (`cpn_df`), bond notional (`not_df`) via `process_expired_cf`; `Terminal cash flow` is recorded as 0, since equities are not sold at the end of the run
+   - Dividends (`div_df`), coupons (`cpn_df`), bond notional (`not_df`) via `process_expired_cf`. Equities have no terminal flow: they are not sold at the end of the run
    - Liabilities (`liab_df`) via `process_expired_liab` when `liability_mode=cashflow`
 3. Mark-to-market: apply equity growth using `eq_growth_df[modelling_date]` and `time_frac`; carry bond prices forward then reprice via `price_bond_portfolio`; record after-growth MV and the period total return (`portfolio_total_return`, which adds back the dividends, coupons and bond notionals credited in step 2 — matured bonds reprice to zero, so a price-only return would book their redemption as a loss)
 4. If `liability_mode=unit_linked`: `process_unit_linked_period` (capitalize, premiums, fees, mortality, lapse); update `bank_account` and `company_account`; record each policy's value and exit with `record_policy_history`
@@ -407,7 +407,7 @@ Do not introduce PascalCase or camelCase for a new function or method, even to v
 | `Start cash` / `End cash` | Bank account at period start/end |
 | `Start market value` / `After growth market value` / `End market value` | Portfolio MV before flows, after growth, after trading |
 | `Portfolio return` | Total return: (after-growth MV + dividends + coupons + bond notionals received in the period) / previous end MV − 1, via `portfolio_total_return` |
-| `Dividend cash flow` / `Coupon cash flow` / `Terminal cash flow` / `Notional cash flow` | Expired asset cash flows credited to bank account; coupons and notionals include corporate and government bonds. `Terminal cash flow` is always 0: equities are no longer sold at the end of the run, and the column is kept so the layout of `Results.csv` does not change |
+| `Dividend cash flow` / `Coupon cash flow` / `Notional cash flow` | Expired asset cash flows credited to bank account; coupons and notionals include corporate and government bonds. There is no terminal cash flow column: equities are not sold at the end of the run, they stay in market value |
 | `Liability cash flow` | Expired liability outflow (cashflow mode; stored as negative of cash debited) |
 | `UL gross premium cash flow` / `UL entry fee cash flow` / `UL admin fee cash flow` | Unit-linked premium and fee flows (UL mode) |
 | `UL mortality cash flow` / `UL lapse cash flow` | Liquidation outflows (negative; UL mode) |

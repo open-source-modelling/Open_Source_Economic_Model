@@ -282,7 +282,6 @@ def main() -> None:
         "Portfolio return":[None],
         "Dividend cash flow":[None],
         "Coupon cash flow":[None],
-        "Terminal cash flow":[None],
         "Notional cash flow":[None],
         "Liability cash flow":[None],
         "UL gross premium cash flow": [None],
@@ -370,10 +369,6 @@ def main() -> None:
         summary_df.loc[current_date, "Coupon cash flow"] = float(cash)
         bank_account[current_date] += cash
         asset_income += cash
-
-        # Equities are no longer sold at the end of the run, so nothing is paid as a terminal
-        # value. The column stays, at 0, so the columns of Results.csv keep their order.
-        summary_df.loc[current_date, "Terminal cash flow"] = 0.0
 
         logger.info("Calculate expired notional flows, remove them from cash flows and add to bank account")
         matured_bd_ids = find_terminated_positions(unique_dates = unique_not_dates, expiration_date = current_date, cash_flows = not_df)
