@@ -373,3 +373,91 @@ def test_record_policy_history_keeps_exited_policy(policies, fund, society):
     assert by_policy[2]["Exit_Type"] == ""
     assert by_policy[2]["Closing_MV"] == pytest.approx(float(mv[current].loc[2]))
     assert by_policy[2]["Is_Guaranteed"] is True
+
+
+# The per-policy loops that capitalize_policies, apply_premiums and apply_admin_fees used before
+# they were rewritten as whole-column operations. Kept here as the reference: the column versions
+# must give bit-identical values and totals, not just close ones.
+def _loop_capitalize_policies(mv_df, gv_df, policies, current_date, portfolio_return):
+    factor = 1.0 + portfolio_return
+    for policy_id in sorted(mv_df.index):
+        mv_df.loc[policy_id, current_date] = float(mv_df[current_date].loc[policy_id]) * factor
+        if policies[policy_id].is_guaranteed:
+            gv_df.loc[policy_id, current_date] = float(gv_df[current_date].loc[policy_id]) * factor
+    return mv_df, gv_df
+
+
+def _loop_apply_premiums(mv_df, premium_df, fund, current_date, time):
+    gross_total = 0.0
+    entry_total = 0.0
+    for policy_id in sorted(mv_df.index):
+        prev_premium = float(premium_df[current_date].loc[policy_id])
+        gross = prev_premium * ((1.0 + fund.premium_growth) ** time)
+        entry = gross * fund.entry_fee
+        net = gross - entry
+        premium_df.loc[policy_id, current_date] = gross
+        mv_df.loc[policy_id, current_date] = float(mv_df[current_date].loc[policy_id]) + net
+        gross_total += gross
+        entry_total += entry
+    return mv_df, premium_df, gross_total, entry_total
+
+
+def _loop_apply_admin_fees(mv_df, fund, current_date, time):
+    fee_factor = 1.0 - ((1.0 - fund.admin_fee) ** time)
+    admin_total = 0.0
+    for policy_id in sorted(mv_df.index):
+        mv = float(mv_df[current_date].loc[policy_id])
+        fee = mv * fee_factor
+        mv_df.loc[policy_id, current_date] = mv - fee
+        admin_total += fee
+    return mv_df, admin_total
+
+
+def _random_book(seed: int, n: int, unsorted: bool):
+    rng = random.Random(seed)
+    t0, t1 = date(2023, 4, 29), date(2024, 4, 29)
+    ids = rng.sample(range(1, 10 * n), n)
+    if not unsorted:
+        ids.sort()
+    policies = {
+        pid: UnitLinkedPolicy(
+            policy_id=pid,
+            birth_date=date(1950 + rng.randrange(50), 1 + rng.randrange(12), 1 + rng.randrange(28)),
+            is_female=rng.random() < 0.5,
+            is_guaranteed=rng.random() < 0.3,
+            premium=rng.uniform(0.0, 10000.0),
+            mv=rng.uniform(0.0, 500000.0),
+            gv=rng.uniform(0.0, 400000.0),
+        )
+        for pid in ids
+    }
+
+    def frame(attr):
+        return pd.DataFrame({t0: [getattr(policies[p], attr) for p in ids],
+                             t1: [getattr(policies[p], attr) for p in ids]}, index=ids)
+
+    return policies, frame("mv"), frame("gv"), frame("premium"), t1
+
+
+@pytest.mark.parametrize("seed, n, unsorted", [(1, 0, False), (2, 1, False), (3, 500, False), (4, 500, True)])
+def test_column_policy_steps_match_the_per_policy_loops_exactly(seed, n, unsorted):
+    fund = UnitLinkedFund(fund_id=1, lapse_rate=0.03, admin_fee=0.0123, entry_fee=0.0371, premium_growth=0.0217)
+    time = 366 / 365.25
+    policies, mv, gv, prem, t1 = _random_book(seed, n, unsorted)
+
+    mv_new, gv_new = capitalize_policies(mv.copy(), gv.copy(), policies, t1, 0.0457)
+    mv_old, gv_old = _loop_capitalize_policies(mv.copy(), gv.copy(), policies, t1, 0.0457)
+    pd.testing.assert_frame_equal(mv_new, mv_old, check_exact=True)
+    pd.testing.assert_frame_equal(gv_new, gv_old, check_exact=True)
+
+    mv_new, prem_new, gross_new, entry_new = apply_premiums(mv_new, prem.copy(), fund, t1, time)
+    mv_old, prem_old, gross_old, entry_old = _loop_apply_premiums(mv_old, prem.copy(), fund, t1, time)
+    pd.testing.assert_frame_equal(mv_new, mv_old, check_exact=True)
+    pd.testing.assert_frame_equal(prem_new, prem_old, check_exact=True)
+    assert gross_new == gross_old
+    assert entry_new == entry_old
+
+    mv_new, admin_new = apply_admin_fees(mv_new, fund, t1, time)
+    mv_old, admin_old = _loop_apply_admin_fees(mv_old, fund, t1, time)
+    pd.testing.assert_frame_equal(mv_new, mv_old, check_exact=True)
+    assert admin_new == admin_old
