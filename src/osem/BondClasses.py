@@ -679,7 +679,7 @@ class BondPortfolio():
         return market_price, zspread, units
 
 
-    def create_maturity_cashflow(self, modelling_date: date) -> Dict[date, float]:
+    def create_maturity_cashflow(self) -> Dict[date, float]:
         """
         Add up the notional amounts of all bonds in the portfolio on each maturity date.
         The amounts are per unit: units held are not applied. Unlike create_maturity_flows, the
@@ -688,8 +688,6 @@ class BondPortfolio():
         Parameters
         ----------
         self: BondPortfolio instance
-        modelling_date: date
-            Not used in the calculation.
 
         Returns
         -------
