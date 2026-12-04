@@ -4,7 +4,7 @@ import numpy.typing as npt
 from datetime import date
 from dataclasses import dataclass
 from dateutil.relativedelta import relativedelta
-from typing import List, Optional, Dict, Tuple, Iterator
+from typing import List, Optional, Dict, Tuple, Iterator, cast
 from osem.CurvesClass import Curves
 from osem.FrequencyClass import Frequency
 from osem.logging_utils import get_file_logger
@@ -44,9 +44,10 @@ class EquityShare:
             If asset_id is not a non-empty string, or frequency is not monthly, quarterly,
             triannual, biannual or annual
         """
-        # Read as object so the type check below is not dismissed as redundant: callers written
+
+        # Cast to object so the type check below is not dismissed as redundant: callers written
         # when asset ids were integers may still pass one.
-        asset_id: object = self.asset_id
+        asset_id = cast(object, self.asset_id)
         if not isinstance(asset_id, str) or not asset_id.strip():
             raise ValueError(f"Asset ID must be a non-empty string, such as the share's ISIN, not {asset_id!r}")
         if self.frequency not in [Frequency.MONTHLY, Frequency.QUARTERLY, Frequency.TRIANNUAL, Frequency.BIANNUAL, Frequency.ANNUAL]:
@@ -504,7 +505,7 @@ class EquitySharePortfolio():
             equity_date_frac: npt.NDArray[np.float64] = np.array([])  # this will save date fractions of dividends of a single asset
             equity_dates_considered: npt.NDArray[np.int_] = np.array([])  # positions in one_dividend_array of the dividends paid after the modelling date
 
-#            dividend_counter: position of the current date in one_dividend_array, counting past and future dates
+            #  dividend_counter: position of the current date in one_dividend_array, counting past and future dates
             for dividend_counter, one_dividend_date in enumerate(one_dividend_array):  # for each dividend date of the selected equity
                 one_dividend_days = (one_dividend_date - modelling_date).days
                 if one_dividend_days > 0:  # dividend date is after the modelling date
@@ -598,7 +599,7 @@ class EquitySharePortfolio():
 
         unique_dates: List[date] = []
         for one_dividend_array in cash_flow_profile.values():
-            for one_dividend_date in one_dividend_array.keys():  # for each dividend date of the selected equity
+            for one_dividend_date in one_dividend_array: # for each dividend date of the selected equity
                 if one_dividend_date in unique_dates:
                     continue
                 unique_dates.append(one_dividend_date)

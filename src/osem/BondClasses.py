@@ -51,9 +51,9 @@ class FixedCouponBond:
             0, coupon_rate is outside [0, 1], market_price is negative, frequency is not
             supported, or maturity_date is not after issue_date
         """
-        # Read as object so the type check below is not dismissed as redundant: callers written
+        # Cast to object so the type check below is not dismissed as redundant: callers written
         # when bond ids were integers may still pass one.
-        asset_id: object = self.asset_id
+        asset_id = cast(object, self.asset_id)
         if not isinstance(asset_id, str) or not asset_id.strip():
             raise ValueError(f"Asset ID must be a non-empty string, such as the bond's ISIN, not {asset_id!r}")
         if self.coupon_rate < 0:
