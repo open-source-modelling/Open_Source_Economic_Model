@@ -1,8 +1,14 @@
 import datetime
+import numpy as np
+import pandas as pd
+import pytest
+
+import numpy.typing as npt
 from dataclasses import replace
+
+from osem.CurvesClass import Curves
 from osem.EquityClasses import EquityShare
 import osem.FrequencyClass as FrequencyClass
-import pytest
 
 
 @pytest.fixture
@@ -152,19 +158,16 @@ def test_invalid_asset_id_rejected_at_construction(asset_id: object):
         replace(_make_equity_share(FrequencyClass.Frequency.ANNUAL), asset_id=asset_id)
 
 
-class FlatCurve:
+class FlatCurve(Curves):
     """Stand-in for Curves with a flat annually compounded rate."""
 
     def __init__(self, rate: float, ufr: float = 0.035):
+        # Curves.__init__ is not called on purpose: the stand-in needs only these two fields.
         self.rate = rate
         self.ufr = ufr  # bisection_growth reads curves.ufr as the terminal rate
 
-    def retrieve_rates(self, proj_step: int, target_mat, type: str, spread: float):
-        import numpy as np
-        import pandas as pd
-        target_mat = np.asarray(target_mat, dtype=float)
+    def retrieve_rates(self, proj_step: int, target_mat: npt.NDArray[np.float64], type: str, spread: float) -> pd.DataFrame:
         return pd.DataFrame(data=(1 + self.rate + spread) ** (-target_mat), columns=["Discount"])
-
 
 def test_price_share_returns_a_plain_float(equity_share: EquityShare):
     """

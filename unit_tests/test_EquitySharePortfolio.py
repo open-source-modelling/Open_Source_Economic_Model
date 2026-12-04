@@ -61,12 +61,12 @@ def test_is_empty():
     assert equity_share_portfolio.is_empty() == True
 
 
-def test_not_is_empty(equity_share_1):
+def test_not_is_empty(equity_share_1: EquityShare):
     equity_share_portfolio = EquitySharePortfolio({equity_share_1.asset_id: equity_share_1})
     assert equity_share_portfolio.is_empty() == False
 
 
-def test_add_to_empty_portfolio(equity_share_1):
+def test_add_to_empty_portfolio(equity_share_1: EquityShare):
     equity_share_portfolio = EquitySharePortfolio()
     equity_share_portfolio.add(equity_share_1)
     assert equity_share_portfolio.is_empty() is False
@@ -75,7 +75,7 @@ def test_add_to_empty_portfolio(equity_share_1):
     assert (equity_share_1.asset_id in equity_share_portfolio.equity_share)
 
 
-def test_add_to_non_empty_portfolio(equity_share_1, equity_share_2):
+def test_add_to_non_empty_portfolio(equity_share_1: EquityShare, equity_share_2: EquityShare):
     equity_share_portfolio = EquitySharePortfolio()
     equity_share_portfolio.add(equity_share_1)
     equity_share_portfolio.add(equity_share_2)
@@ -112,7 +112,7 @@ def test_add_to_non_empty_portfolio(equity_share_1, equity_share_2):
     assert (equity_share_3.asset_id in equity_share_portfolio.equity_share)
 
 
-def test_create_dividend_dates_single_equity(equity_share_1):
+def test_create_dividend_dates_single_equity(equity_share_1: EquityShare):
     equity_share_portfolio = EquitySharePortfolio()
     equity_share_portfolio.add(equity_share_1)
     modelling_date = datetime.date(2023, 6, 1)
@@ -124,7 +124,7 @@ def test_create_dividend_dates_single_equity(equity_share_1):
     assert datetime.date(2023, 12, 1) in dividend_dates["XXEQ00000014"]
 
 
-def test_create_dividend_dates_two_equities(equity_share_1, equity_share_2):
+def test_create_dividend_dates_two_equities(equity_share_1: EquityShare, equity_share_2: EquityShare):
     equity_share_portfolio = EquitySharePortfolio()
     equity_share_portfolio.add(equity_share_1)
     equity_share_portfolio.add(equity_share_2)
@@ -135,7 +135,7 @@ def test_create_dividend_dates_two_equities(equity_share_1, equity_share_2):
     assert datetime.date(2023, 7, 1) in dividend_dates["XXEQ00000022"]
 
 
-def test_generate_market_value_one_equity(equity_share_1):
+def test_generate_market_value_one_equity(equity_share_1: EquityShare):
     modelling_date = datetime.date(2023, 6, 1)
     system_time = datetime.date(2024, 6, 1)
     equity_share_portfolio = EquitySharePortfolio()
@@ -147,7 +147,7 @@ def test_generate_market_value_one_equity(equity_share_1):
     assert market_value == market_value_manual
 
 
-def test_generate_market_value_two_equities(equity_share_1, equity_share_2):
+def test_generate_market_value_two_equities(equity_share_1: EquityShare, equity_share_2: EquityShare):
     modelling_date = datetime.date(2023, 6, 1)
     equity_share_portfolio = EquitySharePortfolio()
     equity_share_portfolio.add(equity_share_1)
@@ -224,7 +224,7 @@ def test_unique_dates_profile_one_equity(equity_share_1: EquityShare):
     assert len(unique_list) == len(list(dividend_array["XXEQ00000014"].keys()))
 
 
-def test_unique_dates_profile_two_equities(equity_share_1, equity_share_2):
+def test_unique_dates_profile_two_equities(equity_share_1: EquityShare, equity_share_2: EquityShare):
     equity_share_portfolio = EquitySharePortfolio()
     equity_share_portfolio.add(equity_share_1)
     equity_share_portfolio.add(equity_share_2)
@@ -253,7 +253,7 @@ def test_unique_dates_profile_two_equities_terminal(equity_share_1: EquityShare,
     assert len(unique_terminal_list) == len(list(terminal_array["XXEQ00000014"].keys()))
 
 
-def test_init_equity_portfolio_to_dataframe(equity_share_1, equity_share_2):
+def test_init_equity_portfolio_to_dataframe(equity_share_1: EquityShare, equity_share_2: EquityShare):
     modelling_date = datetime.date(2023, 6, 1)
     equity_share_portfolio = EquitySharePortfolio()
     equity_share_portfolio.add(equity_share_1)
