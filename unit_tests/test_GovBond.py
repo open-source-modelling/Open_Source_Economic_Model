@@ -6,10 +6,13 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
+import numpy.typing as npt
 
 from osem.BondClasses import BondPortfolio, CorpBond, FixedCouponBond, GovBond, bonds_by_asset_id
 from osem.FrequencyClass import Frequency
 from osem.MainLoop import create_cashflow_dataframe, find_terminated_positions
+
+FloatArray = npt.NDArray[np.float64]
 
 
 class FlatCurve:
@@ -18,7 +21,7 @@ class FlatCurve:
     def __init__(self, rate: float):
         self.rate = rate
 
-    def retrieve_rates(self, proj_step: int, target_mat: np.ndarray, type: str, spread: float) -> pd.DataFrame:
+    def retrieve_rates(self, proj_step: int, target_mat: FloatArray, type: str, spread: float) -> pd.DataFrame:
         target_mat = np.asarray(target_mat, dtype=float)
         return pd.DataFrame(data=(1 + self.rate + spread) ** (-target_mat), columns=["Discount"])
 

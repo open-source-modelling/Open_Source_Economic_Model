@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 from osem.ImportData import (
     get_configuration,
@@ -35,7 +36,7 @@ def test_get_society() -> None:
     assert society.mortality_rate(50, is_female=True) > 0
 
 
-def test_get_settings_liability_mode_present(tmp_path):
+def test_get_settings_liability_mode_present(tmp_path: Path) -> None:
 
     params_file = tmp_path / "Parameters.csv"
     params_file.write_text(
@@ -55,7 +56,7 @@ def test_get_settings_liability_mode_present(tmp_path):
     assert settings.random_seed == 7
 
 
-def test_get_settings_liability_mode_defaults_to_cashflow(tmp_path):
+def test_get_settings_liability_mode_defaults_to_cashflow(tmp_path: Path) -> None:
     params_file = tmp_path / "Parameters.csv"
     params_file.write_text(  # same content, but no liability_mode row at all
         "Parameter,Value\n"
@@ -71,7 +72,7 @@ def test_get_settings_liability_mode_defaults_to_cashflow(tmp_path):
     assert settings.liability_mode == "cashflow"
 
 
-def test_get_settings_ignores_removed_parameters(tmp_path):
+def test_get_settings_ignores_removed_parameters(tmp_path: Path) -> None:
     params_file = tmp_path / "Parameters.csv"
     params_file.write_text(  # a Parameters.csv written before run_type and compounding were removed
         "Parameter,Value\n"

@@ -7,6 +7,7 @@ import pytest
 from osem.BondClasses import CorpBond, GovBond
 from osem.FrequencyClass import Frequency
 from osem.ImportData import get_cash, get_configuration, get_corporate_bonds, get_equity_share, get_government_bonds
+from pathlib import Path
 
 CORP_HEADER = (
     "Asset_ID,Asset_Type,NACE,Issue_Date,Maturity_Date,Notional_Amount,Coupon_Rate,Spread_Country,"
@@ -29,7 +30,7 @@ INPUT_SECTION = (
 )
 
 
-def test_get_configuration_falls_back_to_op_sys_getcwd(tmp_path):
+def test_get_configuration_falls_back_to_op_sys_getcwd(tmp_path: Path) -> None:
     """
     When the .ini file has no [BASE] section, get_configuration() must fall
     back to op_sys.getcwd() for the base folder (see ImportData.py's
@@ -48,7 +49,7 @@ def test_get_configuration_falls_back_to_op_sys_getcwd(tmp_path):
     assert configuration.base_folder == "C:/fake/cwd"
 
 
-def test_get_configuration_ignores_the_old_logging_file_name(tmp_path):
+def test_get_configuration_ignores_the_old_logging_file_name(tmp_path: Path) -> None:
     # ALM.ini used to set [LOGGING] file_name, which was never used; an old file must still load
     ini_file = tmp_path / "ALM.ini"
     ini_file.write_text(INPUT_SECTION + "[LOGGING]\nlevel = WARNING\nfile_name = ALM.log\n")
@@ -59,7 +60,7 @@ def test_get_configuration_ignores_the_old_logging_file_name(tmp_path):
     assert not hasattr(configuration, "logging_file_name")
 
 
-def test_get_configuration_ignores_the_old_curves_file(tmp_path):
+def test_get_configuration_ignores_the_old_curves_file(tmp_path: Path) -> None:
     # ALM.ini used to name the curve file in [INPUT], which was never read (the run takes it from
     # Parameters.csv); an old file must still load
     ini_file = tmp_path / "ALM.ini"
@@ -71,7 +72,7 @@ def test_get_configuration_ignores_the_old_curves_file(tmp_path):
     assert not hasattr(configuration, "input_curves")
 
 
-def test_get_configuration_reads_the_government_bond_file(tmp_path):
+def test_get_configuration_reads_the_government_bond_file(tmp_path: Path) -> None:
     ini_file = tmp_path / "ALM.ini"
     ini_file.write_text(INPUT_SECTION + "government_bonds = Government_Bond_Portfolio.csv\n")
 
@@ -80,7 +81,7 @@ def test_get_configuration_reads_the_government_bond_file(tmp_path):
     assert configuration.input_government_bond_portfolio == os.path.join("base", "Input", "Government_Bond_Portfolio.csv")
 
 
-def test_get_configuration_without_government_bond_file_leaves_it_empty(tmp_path):
+def test_get_configuration_without_government_bond_file_leaves_it_empty(tmp_path: Path) -> None:
     # An ALM.ini written before government bonds were added must still load
     ini_file = tmp_path / "ALM.ini"
     ini_file.write_text(INPUT_SECTION)
@@ -91,7 +92,7 @@ def test_get_configuration_without_government_bond_file_leaves_it_empty(tmp_path
     assert configuration.input_corporate_bond_portfolio == os.path.join("base", "Input", "Corporate_Bond_Portfolio.csv")
 
 
-def test_get_configuration_reads_the_old_bonds_key_as_the_corporate_bond_file(tmp_path):
+def test_get_configuration_reads_the_old_bonds_key_as_the_corporate_bond_file(tmp_path: Path) -> None:
     # An ALM.ini written before government bonds were added names the corporate file "bonds"
     ini_file = tmp_path / "ALM.ini"
     ini_file.write_text(INPUT_SECTION.replace("corporate_bonds = Corporate_Bond_Portfolio.csv", "bonds = Bond_Portfolio.csv"))
@@ -101,7 +102,7 @@ def test_get_configuration_reads_the_old_bonds_key_as_the_corporate_bond_file(tm
     assert configuration.input_corporate_bond_portfolio == os.path.join("base", "Input", "Bond_Portfolio.csv")
 
 
-def test_get_corporate_bonds(tmp_path):
+def test_get_corporate_bonds(tmp_path: Path) -> None:
     bond_file = tmp_path / "Corporate_Bond_Portfolio.csv"
     bond_file.write_text(CORP_HEADER + CORP_ROW.format(asset_type="Corporate_Bond"))
 
@@ -113,7 +114,7 @@ def test_get_corporate_bonds(tmp_path):
     assert bonds[0].maturity_date == date(2026, 12, 12)
 
 
-def test_get_government_bonds(tmp_path):
+def test_get_government_bonds(tmp_path: Path) -> None:
     bond_file = tmp_path / "Government_Bond_Portfolio.csv"
     bond_file.write_text(GOV_HEADER + GOV_ROW.format(asset_type="Government_Bond"))
 
@@ -134,7 +135,7 @@ def test_get_government_bonds(tmp_path):
     assert bond.market_price == 83.78
 
 
-def test_get_government_bonds_rejects_a_corporate_row(tmp_path):
+def test_get_government_bonds_rejects_a_corporate_row(tmp_path: Path)-> None:
     bond_file = tmp_path / "Government_Bond_Portfolio.csv"
     bond_file.write_text(GOV_HEADER + GOV_ROW.format(asset_type="Corporate_Bond"))
 
@@ -142,7 +143,7 @@ def test_get_government_bonds_rejects_a_corporate_row(tmp_path):
         list(get_government_bonds(str(bond_file)))
 
 
-def test_get_corporate_bonds_rejects_a_government_row(tmp_path):
+def test_get_corporate_bonds_rejects_a_government_row(tmp_path: Path)-> None:
     bond_file = tmp_path / "Corporate_Bond_Portfolio.csv"
     bond_file.write_text(CORP_HEADER + CORP_ROW.format(asset_type="Government_Bond"))
 
@@ -150,7 +151,7 @@ def test_get_corporate_bonds_rejects_a_government_row(tmp_path):
         list(get_corporate_bonds(str(bond_file)))
 
 
-def test_bond_file_without_asset_type_column_is_rejected(tmp_path):
+def test_bond_file_without_asset_type_column_is_rejected(tmp_path: Path)-> None:
     bond_file = tmp_path / "Government_Bond_Portfolio.csv"
     bond_file.write_text(
         GOV_HEADER.replace("Asset_Type,", "") + GOV_ROW.format(asset_type="").replace(",,", ",")
@@ -160,7 +161,7 @@ def test_bond_file_without_asset_type_column_is_rejected(tmp_path):
         list(get_government_bonds(str(bond_file)))
 
 
-def test_get_equity_share_reads_the_asset_id_as_text(tmp_path):
+def test_get_equity_share_reads_the_asset_id_as_text(tmp_path: Path)-> None:
     equity_file = tmp_path / "Equity_Portfolio.csv"
     equity_file.write_text(
         "Asset_ID,Asset_Type,NACE,Issue_Date,Dividend_Yield,Frequency,Units,Market_Price,Growth_Rate,"
@@ -173,7 +174,7 @@ def test_get_equity_share_reads_the_asset_id_as_text(tmp_path):
     assert [share.asset_id for share in shares] == ["XXEQ00011250"]
 
 
-def test_get_cash_reads_the_asset_id_as_text(tmp_path):
+def test_get_cash_reads_the_asset_id_as_text(tmp_path: Path)-> None:
     cash_file = tmp_path / "Cash_Portfolio.csv"
     cash_file.write_text("Asset_ID,Bank_Account\nXXCA00000014,100000\n")
 

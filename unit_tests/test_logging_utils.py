@@ -7,6 +7,7 @@ import osem.BondClasses
 import osem.EquityClasses
 import osem.ReportClass
 from osem.logging_utils import LOG_FOLDER, PACKAGE_LOGGER, get_file_logger, set_log_level
+from pathlib import Path
 
 
 @pytest.fixture
@@ -23,7 +24,7 @@ def fresh_logger_name():
     set_log_level(logging.DEBUG)
 
 
-def test_log_file_is_written_to_the_logs_folder(tmp_path, monkeypatch, fresh_logger_name):
+def test_log_file_is_written_to_the_logs_folder(tmp_path: Path, monkeypatch, fresh_logger_name):
     monkeypatch.chdir(tmp_path)
 
     logger = get_file_logger(fresh_logger_name, "Test.log")
@@ -36,7 +37,7 @@ def test_log_file_is_written_to_the_logs_folder(tmp_path, monkeypatch, fresh_log
     assert not (tmp_path / "Test.log").exists()
 
 
-def test_existing_logs_folder_is_reused(tmp_path, monkeypatch, fresh_logger_name):
+def test_existing_logs_folder_is_reused(tmp_path: Path, monkeypatch, fresh_logger_name):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "Logs").mkdir()
     (tmp_path / "Logs" / "Other.log").write_text("kept")
@@ -46,7 +47,7 @@ def test_existing_logs_folder_is_reused(tmp_path, monkeypatch, fresh_logger_name
     assert (tmp_path / "Logs" / "Other.log").read_text() == "kept"
 
 
-def test_handler_is_not_duplicated(tmp_path, monkeypatch, fresh_logger_name):
+def test_handler_is_not_duplicated(tmp_path: Path, monkeypatch, fresh_logger_name):
     monkeypatch.chdir(tmp_path)
 
     get_file_logger(fresh_logger_name, "Test.log")
@@ -55,7 +56,7 @@ def test_handler_is_not_duplicated(tmp_path, monkeypatch, fresh_logger_name):
     assert len([handler for handler in logger.handlers if isinstance(handler, logging.FileHandler)]) == 1
 
 
-def test_logger_outside_the_osem_package_is_rejected(tmp_path, monkeypatch):
+def test_logger_outside_the_osem_package_is_rejected(tmp_path: Path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
     # "__main__" is what main.py's __name__ is when run with python -m osem.main
@@ -79,7 +80,7 @@ def test_set_log_level_applies_to_every_module_logger(fresh_logger_name):
     assert all(logger.isEnabledFor(logging.DEBUG) for logger in module_loggers)
 
 
-def test_messages_below_the_level_are_not_written(tmp_path, monkeypatch, fresh_logger_name):
+def test_messages_below_the_level_are_not_written(tmp_path: Path, monkeypatch, fresh_logger_name):
     monkeypatch.chdir(tmp_path)
     logger = get_file_logger(fresh_logger_name, "Test.log")
 
