@@ -38,17 +38,17 @@ def eq_units() -> pd.DataFrame:
     )
 
 
-def test_find_terminated_positions(ter_df):
+def test_find_terminated_positions(ter_df:pd.DataFrame)-> None:
     unique_dates = list(ter_df.columns)
     assert find_terminated_positions(unique_dates, CURRENT, ter_df) == [EQ1]
 
 
-def test_find_terminated_positions_none_expired(ter_df):
+def test_find_terminated_positions_none_expired(ter_df:pd.DataFrame)-> None:
     unique_dates = list(ter_df.columns)
     assert find_terminated_positions(unique_dates, PREVIOUS, ter_df) == []
 
 
-def test_liquidate_positions(eq_units):
+def test_liquidate_positions(eq_units:pd.DataFrame)-> None:
     eq_units = liquidate_positions(eq_units, [EQ1], CURRENT)
     assert eq_units.loc[EQ1, CURRENT] == 0.0
     assert eq_units.loc[EQ2, CURRENT] == 20.0
@@ -57,13 +57,13 @@ def test_liquidate_positions(eq_units):
     assert eq_units.loc[EQ1, PREVIOUS] == 10.0
 
 
-def test_liquidate_positions_empty(eq_units):
+def test_liquidate_positions_empty(eq_units:pd.DataFrame)-> None:
     expected = eq_units.copy()
     eq_units = liquidate_positions(eq_units, [], CURRENT)
     pd.testing.assert_frame_equal(eq_units, expected)
 
 
-def test_terminal_value_not_double_counted():
+def test_terminal_value_not_double_counted()-> None:
     """
     Regression test: an equity whose terminal value is paid into the bank account must
     be removed from the portfolio, so trade() does not reinvest the proceeds on top of

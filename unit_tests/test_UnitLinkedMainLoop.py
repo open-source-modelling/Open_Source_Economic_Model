@@ -59,13 +59,13 @@ def society() -> Society:
     return Society(mortality_male=male, mortality_female=female)
 
 
-def _state(previous: date, policies: dict[int, UnitLinkedPolicy]):
+def _state(previous: date, policies: dict[int, UnitLinkedPolicy])-> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     ptf = UnitLinkedPortfolio(policies)
     mv, gv, prem = ptf.init_policy_state_to_dataframe(previous)
     return mv, gv, prem
 
 
-def test_capitalize_policies(policies, fund):
+def test_capitalize_policies(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund)-> None:
     previous = date(2023, 4, 29)
     current = date(2024, 4, 28)
     mv, gv, _ = _state(previous, policies)
@@ -80,7 +80,7 @@ def test_capitalize_policies(policies, fund):
     assert gv.loc[2, current] == pytest.approx(157500.0)
 
 
-def test_apply_premiums(policies, fund):
+def test_apply_premiums(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund)-> None:
     previous = date(2023, 4, 29)
     current = date(2024, 4, 28)
     mv, _, prem = _state(previous, policies)
@@ -103,7 +103,7 @@ def test_apply_premiums(policies, fund):
     )
 
 
-def test_apply_admin_fees_half_year(policies, fund):
+def test_apply_admin_fees_half_year(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund):
     previous = date(2023, 4, 29)
     current = date(2023, 10, 29)
     mv, _, _ = _state(previous, policies)
@@ -118,7 +118,7 @@ def test_apply_admin_fees_half_year(policies, fund):
     assert mv.loc[1, current] == pytest.approx(100000.0 * (1.0 - fee_factor))
 
 
-def test_apply_mortality_forced_draw_removes_policies(policies, society, fund):
+def test_apply_mortality_forced_draw_removes_policies(policies: dict[int, UnitLinkedPolicy], society: Society, fund: UnitLinkedFund)-> None:
     previous = date(2023, 4, 29)
     current = date(2024, 4, 28)
     mv, gv, prem = _state(previous, policies)
@@ -142,7 +142,7 @@ def test_apply_mortality_forced_draw_removes_policies(policies, society, fund):
     assert list(mv.index) == []
 
 
-def test_apply_lapse_forced_survive_keeps_policies(policies, fund):
+def test_apply_lapse_forced_survive_keeps_policies(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund)-> None:
     previous = date(2023, 4, 29)
     current = date(2024, 4, 28)
     mv, gv, prem = _state(previous, policies)
@@ -163,7 +163,7 @@ def test_apply_lapse_forced_survive_keeps_policies(policies, fund):
     assert mv.loc[1, current] == 100000.0
 
 
-def test_apply_lapse_forced_draw_removes_policies(policies, fund):
+def test_apply_lapse_forced_draw_removes_policies(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund)-> None:
     previous = date(2023, 4, 29)
     current = date(2024, 4, 28)
     mv, gv, prem = _state(previous, policies)
@@ -185,7 +185,7 @@ def test_apply_lapse_forced_draw_removes_policies(policies, fund):
     assert prem.empty
 
 
-def test_dead_policy_not_resurrected_by_next_period_premium(policies, society, fund):
+def test_dead_policy_not_resurrected_by_next_period_premium(policies: dict[int, UnitLinkedPolicy], society: Society, fund: UnitLinkedFund)-> None:
     """
     Regression test: a policy that dies in one period must not receive a premium
     (or be sampled for death/lapse again) in a later period, since its row should
@@ -246,7 +246,7 @@ def test_dead_policy_not_resurrected_by_next_period_premium(policies, society, f
     assert mv.empty
 
 
-def test_process_unit_linked_period_orchestrator(policies, fund, society):
+def test_process_unit_linked_period_orchestrator(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society)-> None:
     previous = date(2023, 4, 29)
     current = date(2024, 4, 28)
     mv, gv, prem = _state(previous, policies)
@@ -280,7 +280,7 @@ def test_process_unit_linked_period_orchestrator(policies, fund, society):
     assert list(mv.index) == [1, 2]
 
 
-def test_reproducibility_same_seed(policies, fund, society):
+def test_reproducibility_same_seed(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society)-> None:
     previous = date(2023, 4, 29)
     current = date(2024, 4, 28)
 
@@ -315,7 +315,7 @@ class _FixedDraws:
         return next(self.draws)
 
 
-def _run_period(policies, fund, society, draws: list[float]):
+def _run_period(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society, draws: list[float])-> tuple[date, pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, float], list]:
     previous = date(2023, 4, 29)
     current = date(2024, 4, 29)
     mv, gv, prem = _state(previous, policies)
@@ -336,12 +336,12 @@ def _run_period(policies, fund, society, draws: list[float]):
     ))
 
 
-def test_return_credited_is_opening_reserve_times_return(policies, fund, society):
+def test_return_credited_is_opening_reserve_times_return(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society)-> None:
     *_, cfs, _ = _run_period(policies, fund, society, [0.99, 0.99, 0.99, 0.99])
     assert cfs["return_credited"] == pytest.approx(300000.0 * 0.05)
 
 
-def test_exits_record_each_death_and_lapse(policies, fund, society):
+def test_exits_record_each_death_and_lapse(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society)-> None:
     # Mortality draws for policies 1 and 2, then a lapse draw for the survivor, policy 2
     _, _, _, _, cfs, exits = _run_period(policies, fund, society, [0.0, 0.99, 0.0])
     assert [(e.policy_id, e.exit_type) for e in exits] == [(1, "Death"), (2, "Lapse")]
@@ -349,19 +349,19 @@ def test_exits_record_each_death_and_lapse(policies, fund, society):
     assert exits[1].amount_paid == pytest.approx(cfs["surrender"])
 
 
-def test_no_exits_when_all_survive(policies, fund, society):
+def test_no_exits_when_all_survive(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society)-> None:
     *_, exits = _run_period(policies, fund, society, [0.99, 0.99, 0.99, 0.99])
     assert exits == []
 
 
-def test_reserve_movement_adds_up(policies, fund, society):
+def test_reserve_movement_adds_up(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society)-> None:
     current, mv, _, _, cfs, _ = _run_period(policies, fund, society, [0.0, 0.99, 0.99])
     net_premium = cfs["gross_premium"] - cfs["entry_fee"]
     closing = 300000.0 + cfs["return_credited"] + net_premium - cfs["admin_fee"] - cfs["death"] - cfs["surrender"]
     assert closing == pytest.approx(float(mv[current].sum()))
 
 
-def test_record_policy_history_keeps_exited_policy(policies, fund, society):
+def test_record_policy_history_keeps_exited_policy(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society)-> None:
     current, mv, _, _, _, exits = _run_period(policies, fund, society, [0.0, 0.99, 0.99])
     rows = record_policy_history(current, mv, exits, policies)
     by_policy = {row["Policy_ID"]: row for row in rows}
@@ -378,7 +378,7 @@ def test_record_policy_history_keeps_exited_policy(policies, fund, society):
 # The per-policy loops that capitalize_policies, apply_premiums and apply_admin_fees used before
 # they were rewritten as whole-column operations. Kept here as the reference: the column versions
 # must give bit-identical values and totals, not just close ones.
-def _loop_capitalize_policies(mv_df, gv_df, policies, current_date, portfolio_return):
+def _loop_capitalize_policies(mv_df: pd.DataFrame, gv_df: pd.DataFrame, policies: dict[int, UnitLinkedPolicy], current_date: date, portfolio_return: float)-> tuple[pd.DataFrame, pd.DataFrame]:
     factor = 1.0 + portfolio_return
     for policy_id in sorted(mv_df.index):
         mv_df.loc[policy_id, current_date] = float(mv_df[current_date].loc[policy_id]) * factor
@@ -387,7 +387,7 @@ def _loop_capitalize_policies(mv_df, gv_df, policies, current_date, portfolio_re
     return mv_df, gv_df
 
 
-def _loop_apply_premiums(mv_df, premium_df, fund, current_date, time):
+def _loop_apply_premiums(mv_df: pd.DataFrame, premium_df: pd.DataFrame, fund: UnitLinkedFund, current_date: date, time: float):
     gross_total = 0.0
     entry_total = 0.0
     for policy_id in sorted(mv_df.index):
@@ -402,7 +402,7 @@ def _loop_apply_premiums(mv_df, premium_df, fund, current_date, time):
     return mv_df, premium_df, gross_total, entry_total
 
 
-def _loop_apply_admin_fees(mv_df, fund, current_date, time):
+def _loop_apply_admin_fees(mv_df: pd.DataFrame, fund: UnitLinkedFund, current_date: date, time: float)-> tuple[pd.DataFrame, float]:
     fee_factor = 1.0 - ((1.0 - fund.admin_fee) ** time)
     admin_total = 0.0
     for policy_id in sorted(mv_df.index):
@@ -413,7 +413,7 @@ def _loop_apply_admin_fees(mv_df, fund, current_date, time):
     return mv_df, admin_total
 
 
-def _random_book(seed: int, n: int, unsorted: bool):
+def _random_book(seed: int, n: int, unsorted: bool)-> tuple[dict[int, UnitLinkedPolicy], pd.DataFrame, pd.DataFrame, pd.DataFrame, date]:
     rng = random.Random(seed)
     t0, t1 = date(2023, 4, 29), date(2024, 4, 29)
     ids = rng.sample(range(1, 10 * n), n)
@@ -432,7 +432,7 @@ def _random_book(seed: int, n: int, unsorted: bool):
         for pid in ids
     }
 
-    def frame(attr):
+    def frame(attr: str) -> pd.DataFrame:
         return pd.DataFrame({t0: [getattr(policies[p], attr) for p in ids],
                              t1: [getattr(policies[p], attr) for p in ids]}, index=ids)
 
@@ -440,7 +440,7 @@ def _random_book(seed: int, n: int, unsorted: bool):
 
 
 @pytest.mark.parametrize("seed, n, unsorted", [(1, 0, False), (2, 1, False), (3, 500, False), (4, 500, True)])
-def test_column_policy_steps_match_the_per_policy_loops_exactly(seed, n, unsorted):
+def test_column_policy_steps_match_the_per_policy_loops_exactly(seed: int, n: int, unsorted: bool)-> None:
     fund = UnitLinkedFund(fund_id=1, lapse_rate=0.03, admin_fee=0.0123, entry_fee=0.0371, premium_growth=0.0217)
     time = 366 / 365.25
     policies, mv, gv, prem, t1 = _random_book(seed, n, unsorted)
