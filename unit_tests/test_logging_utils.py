@@ -24,7 +24,7 @@ def fresh_logger_name():
     set_log_level(logging.DEBUG)
 
 
-def test_log_file_is_written_to_the_logs_folder(tmp_path: Path, monkeypatch, fresh_logger_name):
+def test_log_file_is_written_to_the_logs_folder(tmp_path: Path, monkeypatch:pytest.MonkeyPatch, fresh_logger_name: str)->None:
     monkeypatch.chdir(tmp_path)
 
     logger = get_file_logger(fresh_logger_name, "Test.log")
@@ -37,7 +37,7 @@ def test_log_file_is_written_to_the_logs_folder(tmp_path: Path, monkeypatch, fre
     assert not (tmp_path / "Test.log").exists()
 
 
-def test_existing_logs_folder_is_reused(tmp_path: Path, monkeypatch, fresh_logger_name):
+def test_existing_logs_folder_is_reused(tmp_path: Path, monkeypatch:pytest.MonkeyPatch, fresh_logger_name: str)->None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "Logs").mkdir()
     (tmp_path / "Logs" / "Other.log").write_text("kept")
@@ -47,7 +47,7 @@ def test_existing_logs_folder_is_reused(tmp_path: Path, monkeypatch, fresh_logge
     assert (tmp_path / "Logs" / "Other.log").read_text() == "kept"
 
 
-def test_handler_is_not_duplicated(tmp_path: Path, monkeypatch, fresh_logger_name):
+def test_handler_is_not_duplicated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_logger_name: str)->None:
     monkeypatch.chdir(tmp_path)
 
     get_file_logger(fresh_logger_name, "Test.log")
@@ -56,7 +56,7 @@ def test_handler_is_not_duplicated(tmp_path: Path, monkeypatch, fresh_logger_nam
     assert len([handler for handler in logger.handlers if isinstance(handler, logging.FileHandler)]) == 1
 
 
-def test_logger_outside_the_osem_package_is_rejected(tmp_path: Path, monkeypatch):
+def test_logger_outside_the_osem_package_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)->None:
     monkeypatch.chdir(tmp_path)
 
     # "__main__" is what main.py's __name__ is when run with python -m osem.main
@@ -64,7 +64,7 @@ def test_logger_outside_the_osem_package_is_rejected(tmp_path: Path, monkeypatch
         get_file_logger("__main__", "Test.log")
 
 
-def test_set_log_level_applies_to_every_module_logger(fresh_logger_name):
+def test_set_log_level_applies_to_every_module_logger(fresh_logger_name: str)->None:
     module_loggers = [osem.BondClasses.logger, osem.EquityClasses.logger, osem.ReportClass.logger]
 
     set_log_level(logging.WARNING)
@@ -80,7 +80,7 @@ def test_set_log_level_applies_to_every_module_logger(fresh_logger_name):
     assert all(logger.isEnabledFor(logging.DEBUG) for logger in module_loggers)
 
 
-def test_messages_below_the_level_are_not_written(tmp_path: Path, monkeypatch, fresh_logger_name):
+def test_messages_below_the_level_are_not_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_logger_name:str)->None:
     monkeypatch.chdir(tmp_path)
     logger = get_file_logger(fresh_logger_name, "Test.log")
 

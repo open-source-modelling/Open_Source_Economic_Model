@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from pathlib import Path
 
 import osem.main
 import osem.ReportClass
@@ -264,7 +265,7 @@ def test_render_report_cannot_be_closed_by_data(cashflow_results):
     assert _report_data(html)["dates"][0] == "</script>"
 
 
-def test_create_report_rebuilds_from_saved_files(tmp_path, unit_linked_results, policy_history):
+def test_create_report_rebuilds_from_saved_files(tmp_path: Path, unit_linked_results, policy_history)->None:
     unit_linked_results.to_csv(tmp_path / "Results.csv")
     policy_history.to_csv(tmp_path / "UL_Policy_History.csv", index=False)
 
@@ -276,7 +277,7 @@ def test_create_report_rebuilds_from_saved_files(tmp_path, unit_linked_results, 
     assert all(check["passed"] for check in data["checks"])
 
 
-def test_create_report_ignores_older_history_in_cashflow_run(tmp_path, cashflow_results):
+def test_create_report_ignores_older_history_in_cashflow_run(tmp_path: Path, cashflow_results):
     cashflow_results.to_csv(tmp_path / "Results.csv")
     (tmp_path / "UL_Policy_History.csv").write_text("left over from an earlier run", encoding="utf-8")
 
@@ -285,7 +286,7 @@ def test_create_report_ignores_older_history_in_cashflow_run(tmp_path, cashflow_
     assert _report_data(report_path.read_text(encoding="utf-8"))["mode"] == "cashflow"
 
 
-def test_create_report_flags_failed_check_in_report(tmp_path, cashflow_results):
+def test_create_report_flags_failed_check_in_report(tmp_path: Path, cashflow_results):
     cashflow_results.loc[DATES[2], "End market value"] = 1071.0
     cashflow_results.to_csv(tmp_path / "Results.csv")
 
@@ -345,7 +346,7 @@ def test_main_ends_with_the_portfolio_still_held(tmp_path, monkeypatch, mode):
     assert last["End market value"] + last["End cash"] > 0
 
 
-def test_main_writes_report_without_policies(tmp_path, monkeypatch):
+def test_main_writes_report_without_policies(tmp_path: Path, monkeypatch):
     _set_up_run(tmp_path, monkeypatch, "unit_linked")
     policies = tmp_path / FIXTURE_INPUT / "Unit_Linked_Policies.csv"
     header = policies.read_text(encoding="utf-8-sig").splitlines()[0]
@@ -364,7 +365,7 @@ def test_main_writes_report_without_policies(tmp_path, monkeypatch):
     assert all(check["passed"] for check in data["checks"])
 
 
-def test_main_stops_when_the_assets_run_out(tmp_path, monkeypatch):
+def test_main_stops_when_the_assets_run_out(tmp_path: Path, monkeypatch)->None:
     _set_up_run(tmp_path, monkeypatch, "unit_linked")
     # Policy values twenty times the assets: the payouts sell the whole portfolio within a few years
     policies = tmp_path / FIXTURE_INPUT / "Unit_Linked_Policies.csv"

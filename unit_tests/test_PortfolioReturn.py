@@ -1,8 +1,9 @@
 from datetime import date
-
 import numpy as np
 import pandas as pd
 import pytest
+
+import numpy.typing as npt
 
 from osem.BondClasses import CorpBond, BondPortfolio
 from osem.FrequencyClass import Frequency
@@ -16,7 +17,7 @@ from osem.MainLoop import (
     process_expired_cf,
     trade,
 )
-
+FloatArray = npt.NDArray[np.float64]
 
 class FlatCurve:
     """Stand-in for Curves: flat annually compounded rate, same retrieve_rates signature."""
@@ -24,7 +25,7 @@ class FlatCurve:
     def __init__(self, rate: float):
         self.rate = rate
 
-    def retrieve_rates(self, proj_step: int, target_mat: np.ndarray, type: str, spread: float) -> pd.DataFrame:
+    def retrieve_rates(self, proj_step: int, target_mat: FloatArray, type: str, spread: float) -> pd.DataFrame:
         target_mat = np.asarray(target_mat, dtype=float)
         return pd.DataFrame(data=(1 + self.rate + spread) ** (-target_mat), columns=["Discount"])
 
