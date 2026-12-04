@@ -1,4 +1,4 @@
-from osem.BondClasses import CorpBond, BondPortfolio
+from osem.BondClasses import BondPortfolio, CorpBond, FixedCouponBond
 from osem.FrequencyClass import Frequency
 import pytest
 import datetime
@@ -206,10 +206,10 @@ def test_create_maturity_cashflow_sums_notionals_on_same_date(corp_bond_1: CorpB
 
 
 def test_create_maturity_cashflow_from_dict(corp_bond_1: CorpBond, corp_bond_2: CorpBond):
-    corp_dict: dict
-    corp_dict = {}
-    corp_dict.update({corp_bond_1.asset_id: corp_bond_1})
-    corp_dict.update({corp_bond_2.asset_id: corp_bond_2})
+    corp_dict: dict[str, FixedCouponBond] = {
+        corp_bond_1.asset_id: corp_bond_1,
+        corp_bond_2.asset_id: corp_bond_2,
+    }
     corporate_bond_portfolio = BondPortfolio(bonds=corp_dict)
     maturity_cashflow = corporate_bond_portfolio.create_maturity_cashflow()
     assert len(maturity_cashflow) == 2
