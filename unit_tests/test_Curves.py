@@ -42,8 +42,8 @@ def test_Initialize():
  
 def test_set_observed(curves_1: Curves, term_structure_maturity: FloatArray, term_structure_yield: FloatArray):
     curves_1.set_observed_term_structure(maturity_vec=term_structure_maturity, yield_vec=term_structure_yield)
-    assert np.array_equal(curves_1.m_obs_ini["Maturity"].values, term_structure_maturity)
-    assert np.array_equal(curves_1.r_obs_ini["Yield"].values, term_structure_yield)
+    assert np.array_equal(np.asarray(curves_1.m_obs_ini["Maturity"], dtype=np.float64), term_structure_maturity)
+    assert np.array_equal(np.asarray(curves_1.r_obs_ini["Yield"], dtype=np.float64), term_structure_yield)
 
 def test_calc_fwd_rates(curves_1: Curves, term_structure_maturity: FloatArray, term_structure_yield: FloatArray):
     curves_1.set_observed_term_structure(maturity_vec=term_structure_maturity, yield_vec=term_structure_yield)
@@ -95,7 +95,7 @@ def test_project_forward_rate_mat(curves_1: Curves, term_structure_maturity: Flo
     curves_1.calc_fwd_rates()
     curves_1.project_forward_rate(n_year)
     # .all() with the call: a bare .all asserts a bound method, which is always truthy
-    assert (curves_1.m_obs["Maturities_year_0"].values == curves_1.m_obs_ini["Maturity"].values).all()
+    assert (np.asarray(curves_1.m_obs["Maturities_year_0"], dtype=np.float64) == np.asarray(curves_1.m_obs_ini["Maturity"], dtype=np.float64)).all()
     assert "Maturities_year_1" in curves_1.m_obs
     assert "Maturities_year_2" in curves_1.m_obs
     assert "Maturities_year_3" not in curves_1.m_obs
@@ -109,8 +109,8 @@ def test_project_forward_rate_obs(curves_1: Curves, term_structure_maturity: Flo
     curves_1.project_forward_rate(n_year)
     # .all() with the call: written as a bare .all this asserted a bound method, which is always
     # truthy, so the projection could drift from the input curve without failing here.
-    assert np.allclose(curves_1.r_obs["Yield_year_0"].values,
-                       curves_1.r_obs_ini["Yield"].values, rtol=0, atol=1e-12)
+    assert np.allclose(np.asarray(curves_1.r_obs["Yield_year_0"], dtype=np.float64),
+                       np.asarray(curves_1.r_obs_ini["Yield"], dtype=np.float64), rtol=0, atol=1e-12)
     assert "Yield_year_1" in curves_1.r_obs
     assert "Yield_year_2" in curves_1.r_obs
     assert "Yield_year_3" not in curves_1.r_obs
@@ -131,7 +131,9 @@ def test_retrieve_rates_year0_not_flat_ufr(curves_1: Curves, term_structure_matu
     curves_1.calibrate_projected(n_year, ini_guess=0.05, end=0.5, max_iter=1000)
 
     target = np.array([1.0, 3.0, 8.0])
-    year0_yields = curves_1.retrieve_rates(0, target, "Yield", 0.0)["Yield"].values
+    year0_rates = curves_1.retrieve_rates(0, target, "Yield", 0.0)
+    assert year0_rates is not None
+    year0_yields = np.asarray(year0_rates["Yield"], dtype=np.float64)
 
     # Must not have collapsed to a flat line at the UFR
     assert not np.allclose(year0_yields, curves_1.ufr)
@@ -147,7 +149,9 @@ def test_retrieve_rates_year0_not_flat_ufr(curves_1: Curves, term_structure_matu
 
     # proj_step=1 (unaffected by the bug) must remain internally consistent too:
     # it should use the year-1 calibration vector truncated by exactly 1 element.
-    target_1 = curves_1.retrieve_rates(1, target, "Yield", 0.0)["Yield"].values
+    year1_rates = curves_1.retrieve_rates(1, target, "Yield", 0.0)
+    assert year1_rates is not None
+    target_1 = np.asarray(year1_rates["Yield"], dtype=np.float64)
     calib_b_1 = curves_1.b["Calibration_year_1"].values[:-1]
     calib_m_1 = curves_1.m_obs["Maturities_year_1"].values[:-1]
     calib_alpha_1 = curves_1.alpha["Alpha_year_1"][0]
@@ -186,9 +190,10 @@ def test_projected_one_year_spot_equals_the_one_year_forward(curves_1: Curves, t
     curves_1.calc_fwd_rates()
     curves_1.project_forward_rate(n_year)
 
-    forwards = curves_1.fwd_rates["Forward"].values
+    #forwards = curves_1.fwd_rates["Forward"].values
+    forwards = np.asarray(curves_1.fwd_rates["Forward"], dtype=np.float64)
     for year in range(1, n_year):
-        one_year_spot = curves_1.r_obs["Yield_year_" + str(year)].dropna().values[0]
+        one_year_spot = np.asarray(curves_1.r_obs["Yield_year_" + str(year)].dropna(), dtype=np.float64)[0]
         assert one_year_spot == pytest.approx(forwards[year] - 1, abs=1e-14)
 
 
@@ -205,7 +210,7 @@ def test_projection_is_steep_curve_safe(curves_1: Curves):
     curves_1.calc_fwd_rates()
     curves_1.project_forward_rate(2)
 
-    assert np.allclose(curves_1.r_obs["Yield_year_0"].values, yields, rtol=0, atol=1e-12)
+    assert np.allclose(np.asarray(curves_1.r_obs["Yield_year_0"], dtype=np.float64), yields, rtol=0, atol=1e-12)
 
 
 # --- bisection_alpha: the three ways the bracket can sit ------------------------------------
@@ -227,7 +232,7 @@ def gap_to_close() -> tuple[FloatArray, FloatArray]:
     return maturities, np.full(maturities.shape, 0.03)
 
 
-def _g(curves, m, r, alpha):
+def _g(curves: Curves, m: FloatArray, r: FloatArray, alpha: float) -> float:
     return curves.g_alfa(m, r, curves.ufr, alpha, curves.tau)
 
 
@@ -239,6 +244,7 @@ def test_bisection_alpha_finds_the_root_when_the_bracket_contains_one(curves_1: 
     alpha = curves_1.bisection_alpha(ALPHA_LO, ALPHA_HI, m, r, curves_1.ufr, curves_1.tau,
                                      ALPHA_PRECISION, 1000)
 
+    assert alpha is not None
     assert ALPHA_LO < alpha < ALPHA_HI
     assert _g(curves_1, m, r, alpha) == pytest.approx(0, abs=1e-8)
 
