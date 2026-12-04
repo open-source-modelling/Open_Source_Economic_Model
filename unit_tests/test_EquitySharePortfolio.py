@@ -154,8 +154,8 @@ def test_generate_market_value_two_equities(equity_share_1, equity_share_2):
     equity_share_portfolio.add(equity_share_2)
     dividend_dates = equity_share_portfolio.create_dividend_flows(datetime.date(2023, 6, 12),
                                                                   datetime.date(2023 + 50, 6, 1))
-    dividend_date_1 = list(dividend_dates["XXEQ00000014"])[0]
-    dividend_date_2 = list(dividend_dates["XXEQ00000022"])[0]
+    dividend_date_1 = next(iter(dividend_dates["XXEQ00000014"]))
+    dividend_date_2 = next(iter(dividend_dates["XXEQ00000022"]))
 
     market_value_1 = equity_share_1.generate_market_value(modelling_date, dividend_date_1, equity_share_1.market_price,
                                                           equity_share_1.growth_rate)
@@ -207,7 +207,7 @@ def test_create_terminal_fractions(equity_share_1: EquityShare, equity_share_2: 
     equity_share_portfolio.add(equity_share_2)
     terminal_array = equity_share_portfolio.create_terminal_flows(modelling_date=datetime.date(2023, 6, 1),
                                                                   terminal_date=datetime.date(2023 + 50, 6, 1))
-    [all_terminal_date_frac, all_terminal_dates_considered] = equity_share_portfolio.create_terminal_fractions(
+    [all_terminal_date_frac, _all_terminal_dates_considered] = equity_share_portfolio.create_terminal_fractions(
         modelling_date, terminal_array)
     assert all_terminal_date_frac[0] >= 0
     assert all_terminal_date_frac[1] >= 0

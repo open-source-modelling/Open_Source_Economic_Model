@@ -73,8 +73,7 @@ def create_cashflow_dataframe(cf_dict: dict[str, dict[datetime.date, float]], un
     cash_flows = pd.DataFrame(data=np.zeros((len(cf_dict), len(unique_dates))),
                             columns=unique_dates, index=list(cf_dict.keys()))  # Dataframe of cashflows (columns are dates, rows, assets)
 
-    for asset_id in cf_dict.keys():
-        keys = cf_dict[asset_id]
+    for asset_id, keys in cf_dict.items():
         for key in keys:
             cash_flows.loc[asset_id, key] = keys[key]
     return cash_flows
@@ -97,7 +96,7 @@ def calculate_expired_dates(list_of_dates: list[datetime.date], deadline: dt.dat
         List of dates that occur before the deadline date
     """
 
-    return list(a_date for a_date in list_of_dates if a_date <= deadline)
+    return [a_date for a_date in list_of_dates if a_date <= deadline]
 
 def set_dates_of_interest(modelling_date: dt.date, end_date: dt.date, years_interval: int = 1) -> pd.Series:
     """

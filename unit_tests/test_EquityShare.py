@@ -185,7 +185,8 @@ def test_price_share_returns_a_plain_float(equity_share: EquityShare):
 
     assert type(price) is float
     assert price > 0
-    assert f"{price:.2f}"          # a 1-element array raises TypeError here
+    #    assert f"{price:.2f}"          # a 1-element array raises TypeError here
+    _ = f"{price:.2f}"          # must not raise: a 1-element array raises TypeError here
     assert isinstance(price > 0, bool)
 
 

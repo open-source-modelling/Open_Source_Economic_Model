@@ -504,9 +504,8 @@ class EquitySharePortfolio():
             equity_date_frac: npt.NDArray[np.float64] = np.array([])  # this will save date fractions of dividends of a single asset
             equity_dates_considered: npt.NDArray[np.int_] = np.array([])  # positions in one_dividend_array of the dividends paid after the modelling date
 
-            dividend_counter = 0  # Position of the current date in one_dividend_array, counting past and future dates
-
-            for one_dividend_date in list(one_dividend_array.keys()):  # for each dividend date of the selected equity
+#            dividend_counter: position of the current date in one_dividend_array, counting past and future dates
+            for dividend_counter, one_dividend_date in enumerate(one_dividend_array):  # for each dividend date of the selected equity
                 one_dividend_days = (one_dividend_date - modelling_date).days
                 if one_dividend_days > 0:  # dividend date is after the modelling date
                     equity_date_frac = np.append(
@@ -515,7 +514,6 @@ class EquitySharePortfolio():
                     equity_dates_considered = np.append(
                         equity_dates_considered, int(dividend_counter)
                     )  # append this dividend's position in one_dividend_array
-                dividend_counter += 1
                 # else skip
             all_date_frac.append(
                 equity_date_frac
@@ -563,7 +561,7 @@ class EquitySharePortfolio():
             equity_terminal_date_frac: npt.NDArray[np.float64] = np.array([])  # this will save date fractions of dividends of a single asset
             equity_terminal_dates_considered: npt.NDArray[np.int_] = np.array([])  # [1] if the terminal date is after the modelling date, otherwise empty
 
-            one_dividend_date = list(one_terminal_array.keys())[0]  # for each dividend date of the selected equity
+            one_dividend_date = next(iter(one_terminal_array))
             one_dividend_days = (one_dividend_date - modelling_date).days
             if one_dividend_days > 0:  # if terminal sale date is after modelling date
                 equity_terminal_date_frac = np.append(
@@ -629,12 +627,12 @@ class EquitySharePortfolio():
         height = len(cash_flow_profile)
 
         cash_flow_matrix = np.zeros((height, width))
-        row = 0
-        for one_cash_flow_array in cash_flow_profile.values():
+
+        for row, one_cash_flow_array in enumerate(cash_flow_profile.values()):
             for date_key, value in one_cash_flow_array.items():
                 column = unique_dates.index(date_key)
                 cash_flow_matrix[row, column] = value
-            row += 1
+
         return (unique_dates, cash_flow_matrix)
 
     def init_equity_portfolio_to_dataframe(self, modelling_date: date) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:

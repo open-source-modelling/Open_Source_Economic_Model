@@ -629,7 +629,7 @@ class BondPortfolio():
 
         unique_dates: List[date] = []
         for one_dividend_array in cash_flow_profile.values():
-            for one_dividend_date in one_dividend_array.keys():  # for each dividend date of the selected asset
+            for one_dividend_date in one_dividend_array:  # for each dividend date of the selected asset
                 if one_dividend_date in unique_dates:
                     continue
                 unique_dates.append(one_dividend_date)
