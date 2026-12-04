@@ -1,10 +1,15 @@
-from osem.CurvesClass import Curves
-import pytest
 import datetime
+
 import numpy as np
+import numpy.typing as npt
+import pytest
+
+from osem.CurvesClass import Curves
+
+FloatArray = npt.NDArray[np.float64]
 
 @pytest.fixture
-def curves_1():
+def curves_1() -> Curves:
     ufr = 0.0345
     precision = 0.0000001
     tau = 0.0001
@@ -14,11 +19,11 @@ def curves_1():
     return curves
 
 @pytest.fixture
-def term_structure_maturity() -> np.ndarray:
+def term_structure_maturity() -> FloatArray:
     return np.array([1, 2, 3, 4, 8, 10], dtype=float)
 
 @pytest.fixture
-def term_structure_yield() -> np.ndarray:
+def term_structure_yield() -> FloatArray:
     return np.array([0.01, 0.012, 0.014, 0.018, 0.023, 0.025], dtype=float)
 
 def test_Initialize():
@@ -35,12 +40,12 @@ def test_Initialize():
     assert curves.initial_date == initial_date
     assert curves.country == country
  
-def test_set_observed(curves_1, term_structure_maturity, term_structure_yield):
+def test_set_observed(curves_1: Curves, term_structure_maturity: FloatArray, term_structure_yield: FloatArray):
     curves_1.set_observed_term_structure(maturity_vec=term_structure_maturity, yield_vec=term_structure_yield)
     assert np.array_equal(curves_1.m_obs_ini["Maturity"].values, term_structure_maturity)
     assert np.array_equal(curves_1.r_obs_ini["Yield"].values, term_structure_yield)
 
-def test_calc_fwd_rates(curves_1, term_structure_maturity, term_structure_yield):
+def test_calc_fwd_rates(curves_1: Curves, term_structure_maturity: FloatArray, term_structure_yield: FloatArray):
     curves_1.set_observed_term_structure(maturity_vec=term_structure_maturity, yield_vec=term_structure_yield)
     
     maturity_first = term_structure_maturity[:-1]
@@ -49,11 +54,11 @@ def test_calc_fwd_rates(curves_1, term_structure_maturity, term_structure_yield)
     yield_shift = term_structure_yield[1:]
     curves_1.calc_fwd_rates()
 
-    for iel in range(0,len(yield_shift)-1):
+    for iel in range(len(yield_shift)-1):
         fwd_temp = (1+yield_shift[iel]) ** maturity_shift[iel] / (1+yield_first[iel])**maturity_first[iel]
         assert curves_1.fwd_rates["Forward"].values[iel+1] == fwd_temp
             
-def test_sw_heart(curves_1):
+def test_sw_heart(curves_1: Curves):
     alpha = 0.05
     u = np.array([0.1,0.2,0.3])
     v = np.array([0.5,0.6,0.9])
@@ -61,7 +66,7 @@ def test_sw_heart(curves_1):
     out_2 = curves_1.sw_heart(v,u,alpha)
     assert (out_1 == out_2.transpose()).all()
 
-def test_sw_heart_zero(curves_1):
+def test_sw_heart_zero(curves_1: Curves):
     alpha = 0.05
     u = np.array([0,0,0])
     v = np.array([0.5,0.6,0.9])
@@ -74,7 +79,7 @@ def test_sw_heart_zero(curves_1):
     assert out_2 == pytest.approx(expected) # Fix to be approximate
     assert out_3 == pytest.approx(expected) # Fix to be approximate
 
-def test_sw_calibrate(curves_1):
+def test_sw_calibrate(curves_1: Curves):
     r = np.array([0.1, 0.2, 0.3])
     m = np.array([1, 2, 3])
     ufr = 0.035
@@ -83,7 +88,7 @@ def test_sw_calibrate(curves_1):
     expected = [3.25964092, -0.01510795, -1.83196649]
     assert b == pytest.approx(expected)
 
-def test_project_forward_rate_mat(curves_1, term_structure_maturity, term_structure_yield):
+def test_project_forward_rate_mat(curves_1: Curves, term_structure_maturity: FloatArray, term_structure_yield: FloatArray):
     n_year = 3
     input_size = len(term_structure_yield)
     curves_1.set_observed_term_structure(maturity_vec=term_structure_maturity, yield_vec=term_structure_yield)
@@ -96,7 +101,7 @@ def test_project_forward_rate_mat(curves_1, term_structure_maturity, term_struct
     assert "Maturities_year_3" not in curves_1.m_obs
     assert len(curves_1.m_obs["Maturities_year_0"].values) == input_size
 
-def test_project_forward_rate_obs(curves_1, term_structure_maturity, term_structure_yield):
+def test_project_forward_rate_obs(curves_1: Curves, term_structure_maturity: FloatArray, term_structure_yield: FloatArray):
     n_year = 3
     input_size = len(term_structure_maturity)
     curves_1.set_observed_term_structure(maturity_vec=term_structure_maturity, yield_vec=term_structure_yield)
@@ -111,7 +116,7 @@ def test_project_forward_rate_obs(curves_1, term_structure_maturity, term_struct
     assert "Yield_year_3" not in curves_1.r_obs
     assert len(curves_1.r_obs["Yield_year_0"].values) == input_size
 
-def test_retrieve_rates_year0_not_flat_ufr(curves_1, term_structure_maturity, term_structure_yield):
+def test_retrieve_rates_year0_not_flat_ufr(curves_1: Curves, term_structure_maturity: FloatArray, term_structure_yield: FloatArray):
     """
     Regression test: retrieve_rates(proj_step=0, ...) used to slice with [:-proj_step],
     and [:-0] is equivalent to [:0] in Python, which discarded the entire calibration
@@ -167,12 +172,8 @@ def test_retrieve_rates_year0_not_flat_ufr(curves_1, term_structure_maturity, te
 #    spot = ((1+curves_1.fwd_rates["Forward"][1:]).cumprod(axis=None)**(1/(term_structure_maturity-1))-1)[1:]-1
 
 
-
-
-
-
-def test_projected_one_year_spot_equals_the_one_year_forward(curves_1, term_structure_maturity,
-                                                             term_structure_yield):
+def test_projected_one_year_spot_equals_the_one_year_forward(curves_1: Curves, term_structure_maturity: FloatArray,
+                                                             term_structure_yield: FloatArray):
     """
     The shortest point of the curve projected to year j is, by construction, the 1-year forward
     rate covering that year. project_forward_rate used to add 1 before the cumulative product and
@@ -191,7 +192,7 @@ def test_projected_one_year_spot_equals_the_one_year_forward(curves_1, term_stru
         assert one_year_spot == pytest.approx(forwards[year] - 1, abs=1e-14)
 
 
-def test_projection_is_steep_curve_safe(curves_1):
+def test_projection_is_steep_curve_safe(curves_1: Curves):
     """
     The old first-order approximation drifted with the spread of the forward rates: negligible on
     a flat curve, several basis points on a steep one. Year 0 must reproduce the input curve
@@ -219,7 +220,7 @@ ALPHA_PRECISION = 1e-10
 
 
 @pytest.fixture
-def gap_to_close() -> tuple[np.ndarray, np.ndarray]:
+def gap_to_close() -> tuple[FloatArray, FloatArray]:
     """A curve flat at 3% out to 120 years, below the 3.45% UFR, so the extrapolation has a real
     gap to close and g_alfa changes sign inside [0.05, 0.5]."""
     maturities = np.arange(1.0, 121.0)
@@ -230,7 +231,7 @@ def _g(curves, m, r, alpha):
     return curves.g_alfa(m, r, curves.ufr, alpha, curves.tau)
 
 
-def test_bisection_alpha_finds_the_root_when_the_bracket_contains_one(curves_1, gap_to_close):
+def test_bisection_alpha_finds_the_root_when_the_bracket_contains_one(curves_1: Curves, gap_to_close: tuple[FloatArray, FloatArray]):
     m, r = gap_to_close
     curves_1.set_observed_term_structure(maturity_vec=m, yield_vec=r)
     assert _g(curves_1, m, r, ALPHA_LO) > 0 > _g(curves_1, m, r, ALPHA_HI)
@@ -243,7 +244,7 @@ def test_bisection_alpha_finds_the_root_when_the_bracket_contains_one(curves_1, 
 
 
 def test_bisection_alpha_returns_the_lower_bound_when_the_constraint_always_holds(
-        curves_1, term_structure_maturity, term_structure_yield):
+        curves_1: Curves, term_structure_maturity: FloatArray, term_structure_yield: FloatArray):
     """
     The regression. With this curve the gap stays under tau across the whole bracket, so there is
     no root. The smallest admissible alpha is the lower bound; the old code walked x_start up to
@@ -261,7 +262,7 @@ def test_bisection_alpha_returns_the_lower_bound_when_the_constraint_always_hold
     assert alpha != ALPHA_HI
 
 
-def test_bisection_alpha_raises_when_no_alpha_in_the_bracket_is_admissible(curves_1, gap_to_close):
+def test_bisection_alpha_raises_when_no_alpha_in_the_bracket_is_admissible(curves_1: Curves, gap_to_close: tuple[FloatArray, FloatArray]):
     m, r = gap_to_close
     curves_1.set_observed_term_structure(maturity_vec=m, yield_vec=r)
     narrow_hi = 0.08  # the root for this curve is near 0.093, so the whole bracket violates tau
