@@ -6,10 +6,12 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from pathlib import Path
+from typing import Any
 
 import osem.main
 import osem.ReportClass
 from osem.ReportClass import build_report_data, create_report, reconcile_results, render_report
+ 
 
 
 FIXTURE = Path(__file__).resolve().parent / "fixed_settings"
@@ -83,15 +85,15 @@ def policy_history() -> pd.DataFrame:
     ])
 
 
-def _report_data(html: str) -> dict:
+def _report_data(html: str) -> dict[str, Any]:
     return json.loads(html.split("const D = ", 1)[1].split(";\n", 1)[0].replace("<\\/", "</"))
 
 
-def _checks_by_name(checks: list[dict]) -> dict[str, dict]:
+def _checks_by_name(checks: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {check["name"]: check for check in checks}
 
 
-def test_build_report_data_cashflow(cashflow_results):
+def test_build_report_data_cashflow(cashflow_results: pd.DataFrame)-> None:
     data = build_report_data(cashflow_results, pd.DataFrame())
 
     assert data["mode"] == "cashflow"
@@ -104,13 +106,13 @@ def test_build_report_data_cashflow(cashflow_results):
     assert [flow["label"] for flow in data["flows"]] == ["Price change", "Dividends", "Coupons", "Liability payments"]
 
 
-def test_bonds_are_split_into_corporate_and_government(cashflow_results):
+def test_bonds_are_split_into_corporate_and_government(cashflow_results: pd.DataFrame)-> None:
     data = build_report_data(cashflow_results, pd.DataFrame())
     assert data["government_bond"] == [200.0, 300.0, 70.0]
     assert data["corporate_bond"] == [300.0, 270.0, 0.0]
 
 
-def test_results_saved_before_government_bonds_still_build_a_report(cashflow_results):
+def test_results_saved_before_government_bonds_still_build_a_report(cashflow_results: pd.DataFrame)-> None:
     # Older Results.csv files have no government or corporate bond column; they held only corporate bonds
     older = cashflow_results.drop(columns=["Government bond market value", "Corporate bond market value"])
     data = build_report_data(older, pd.DataFrame())
@@ -119,7 +121,7 @@ def test_results_saved_before_government_bonds_still_build_a_report(cashflow_res
     assert all(check["passed"] for check in data["checks"])
 
 
-def test_results_saved_before_the_corporate_bond_column_still_build_a_report(cashflow_results):
+def test_results_saved_before_the_corporate_bond_column_still_build_a_report(cashflow_results: pd.DataFrame)-> None:
     # Results.csv files saved between the two columns have only the government bond column
     older = cashflow_results.drop(columns="Corporate bond market value")
     data = build_report_data(older, pd.DataFrame())
@@ -127,36 +129,36 @@ def test_results_saved_before_the_corporate_bond_column_still_build_a_report(cas
     assert all(check["passed"] for check in data["checks"])
 
 
-def test_price_change_adds_back_bond_redemption(cashflow_results):
+def test_price_change_adds_back_bond_redemption(cashflow_results: pd.DataFrame)-> None:
     data = build_report_data(cashflow_results, pd.DataFrame())
     price_change = next(flow for flow in data["flows"] if flow["label"] == "Price change")
     assert price_change["values"] == [None, 20.0, 30.0]
 
 
-def test_annualised_return_compounds(cashflow_results):
+def test_annualised_return_compounds(cashflow_results: pd.DataFrame)-> None:
     cashflow_results["Portfolio return"] = [NO_VALUE, 0.10, 0.21]
     data = build_report_data(cashflow_results, pd.DataFrame())
     assert data["annualised_return"] == pytest.approx((1.10 * 1.21) ** 0.5 - 1.0)
 
 
-def test_annualised_return_is_none_when_a_return_is_missing(cashflow_results):
+def test_annualised_return_is_none_when_a_return_is_missing(cashflow_results: pd.DataFrame)-> None:
     cashflow_results["Portfolio return"] = [NO_VALUE, NO_VALUE, 0.05]
     assert build_report_data(cashflow_results, pd.DataFrame())["annualised_return"] is None
 
 
-def test_payment_positions_cashflow(cashflow_results):
+def test_payment_positions_cashflow(cashflow_results: pd.DataFrame)-> None:
     data = build_report_data(cashflow_results, pd.DataFrame())
     assert data["largest_payment_index"] == 1
     assert data["last_payment_index"] == 1
 
 
-def test_payment_positions_default_to_end_of_run_without_payments(cashflow_results):
+def test_payment_positions_default_to_end_of_run_without_payments(cashflow_results: pd.DataFrame)-> None:
     cashflow_results["Liability cash flow"] = [NO_VALUE, 0.0, 0.0]
     data = build_report_data(cashflow_results, pd.DataFrame())
     assert data["last_payment_index"] == 2
 
 
-def test_build_report_data_unit_linked(unit_linked_results, policy_history):
+def test_build_report_data_unit_linked(unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame)-> None:
     data = build_report_data(unit_linked_results, policy_history)
 
     assert data["mode"] == "unit_linked"
@@ -167,7 +169,7 @@ def test_build_report_data_unit_linked(unit_linked_results, policy_history):
     assert data["reserve_movements"]["admin_fees"] == [None, -3.0, -2.0]
 
 
-def test_policies_keep_their_path_after_exit(unit_linked_results, policy_history):
+def test_policies_keep_their_path_after_exit(unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame)-> None:
     policies = build_report_data(unit_linked_results, policy_history)["policies"]
 
     assert [policy["id"] for policy in policies] == [1, 2]
@@ -178,7 +180,7 @@ def test_policies_keep_their_path_after_exit(unit_linked_results, policy_history
     assert policies[1]["exit"] == {"index": 1, "type": "Lapse", "amount": 50.0}
 
 
-def test_report_draws_only_the_largest_policies(unit_linked_results, policy_history, monkeypatch):
+def test_report_draws_only_the_largest_policies(unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame, monkeypatch: pytest.MonkeyPatch)-> None:
     monkeypatch.setattr(osem.ReportClass, "POLICY_LANES", 2)
     # A third policy as large as policy 1 at the modelling date: equal values go by policy id
     extra = pd.DataFrame([
@@ -193,14 +195,14 @@ def test_report_draws_only_the_largest_policies(unit_linked_results, policy_hist
     assert data["policies_total"] == 3
 
 
-def test_reconciliation_passes_on_consistent_results(cashflow_results, unit_linked_results, policy_history):
+def test_reconciliation_passes_on_consistent_results(cashflow_results:pd.DataFrame, unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame)-> None:
     assert all(check["passed"] for check in reconcile_results(cashflow_results, pd.DataFrame()))
     checks = reconcile_results(unit_linked_results, policy_history)
     assert len(checks) == 7
     assert all(check["passed"] for check in checks)
 
 
-def test_reconciliation_catches_bond_types_not_adding_up(cashflow_results):
+def test_reconciliation_catches_bond_types_not_adding_up(cashflow_results:pd.DataFrame)-> None:
     cashflow_results.loc[DATES[1], "Corporate bond market value"] = 280.0
     checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame()))
     assert not checks["Corporate and government bonds add up to bond market value"]["passed"]
@@ -208,7 +210,7 @@ def test_reconciliation_catches_bond_types_not_adding_up(cashflow_results):
 
 
 @pytest.mark.parametrize("value", [600.0, -1.0])
-def test_reconciliation_catches_government_bonds_outside_bond_value(cashflow_results, value):
+def test_reconciliation_catches_government_bonds_outside_bond_value(cashflow_results:pd.DataFrame, value:float)-> None:
     # 600 is more than the 570 of bonds held on that date, and a holding cannot be negative
     cashflow_results.loc[DATES[1], "Government bond market value"] = value
     checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame()))
@@ -216,14 +218,14 @@ def test_reconciliation_catches_government_bonds_outside_bond_value(cashflow_res
     assert checks["Equities and bonds add up to market value"]["passed"]
 
 
-def test_reconciliation_catches_a_wrong_closing_balance(cashflow_results):
+def test_reconciliation_catches_a_wrong_closing_balance(cashflow_results:pd.DataFrame)-> None:
     cashflow_results.loc[DATES[2], "End market value"] = 1071.0
     checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame()))
     assert not checks["Asset movements add up to closing assets"]["passed"]
     assert not checks["Equities and bonds add up to market value"]["passed"]
 
 
-def test_reconciliation_treats_a_missing_value_as_a_failure(cashflow_results):
+def test_reconciliation_treats_a_missing_value_as_a_failure(cashflow_results:pd.DataFrame)-> None:
     cashflow_results.loc[DATES[1], "After growth market value"] = NO_VALUE
     checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame()))
     check = checks["Asset movements add up to closing assets"]
@@ -236,13 +238,13 @@ def test_reconciliation_treats_a_missing_value_as_a_failure(cashflow_results):
     ("UL reserve", 269.0, "Policy values add up to the reserve"),
     ("UL lapse cash flow", -51.0, "Policy exits add up to deaths and lapses"),
 ])
-def test_reconciliation_catches_unit_linked_breaks(unit_linked_results, policy_history, column, value, failing_check):
+def test_reconciliation_catches_unit_linked_breaks(unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame, column: str, value: float, failing_check: str)-> None:
     unit_linked_results.loc[DATES[1], column] = value
     checks = _checks_by_name(reconcile_results(unit_linked_results, policy_history))
     assert not checks[failing_check]["passed"]
 
 
-def test_render_report_is_self_contained(unit_linked_results, policy_history):
+def test_render_report_is_self_contained(unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame)-> None:
     html = render_report(build_report_data(unit_linked_results, policy_history))
 
     assert "__REPORT_DATA__" not in html
@@ -252,12 +254,12 @@ def test_render_report_is_self_contained(unit_linked_results, policy_history):
     assert _report_data(html)["years"] == [2023, 2024, 2025]
 
 
-def test_render_report_rejects_nan():
+def test_render_report_rejects_nan()-> None:
     with pytest.raises(ValueError):
         render_report({"bad": float("nan")})
 
 
-def test_render_report_cannot_be_closed_by_data(cashflow_results):
+def test_render_report_cannot_be_closed_by_data(cashflow_results:pd.DataFrame)-> None:
     data = build_report_data(cashflow_results, pd.DataFrame())
     data["dates"][0] = "</script>"
     html = render_report(data)
@@ -265,7 +267,7 @@ def test_render_report_cannot_be_closed_by_data(cashflow_results):
     assert _report_data(html)["dates"][0] == "</script>"
 
 
-def test_create_report_rebuilds_from_saved_files(tmp_path: Path, unit_linked_results, policy_history)->None:
+def test_create_report_rebuilds_from_saved_files(tmp_path: Path, unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame)->None:
     unit_linked_results.to_csv(tmp_path / "Results.csv")
     policy_history.to_csv(tmp_path / "UL_Policy_History.csv", index=False)
 
@@ -277,7 +279,7 @@ def test_create_report_rebuilds_from_saved_files(tmp_path: Path, unit_linked_res
     assert all(check["passed"] for check in data["checks"])
 
 
-def test_create_report_ignores_older_history_in_cashflow_run(tmp_path: Path, cashflow_results):
+def test_create_report_ignores_older_history_in_cashflow_run(tmp_path: Path, cashflow_results:pd.DataFrame)-> None:
     cashflow_results.to_csv(tmp_path / "Results.csv")
     (tmp_path / "UL_Policy_History.csv").write_text("left over from an earlier run", encoding="utf-8")
 
@@ -286,7 +288,7 @@ def test_create_report_ignores_older_history_in_cashflow_run(tmp_path: Path, cas
     assert _report_data(report_path.read_text(encoding="utf-8"))["mode"] == "cashflow"
 
 
-def test_create_report_flags_failed_check_in_report(tmp_path: Path, cashflow_results):
+def test_create_report_flags_failed_check_in_report(tmp_path: Path, cashflow_results:pd.DataFrame)-> None:
     cashflow_results.loc[DATES[2], "End market value"] = 1071.0
     cashflow_results.to_csv(tmp_path / "Results.csv")
 
@@ -312,7 +314,7 @@ def _set_up_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> N
 
 
 @pytest.mark.parametrize("mode", ["cashflow", "unit_linked"])
-def test_main_writes_report(tmp_path, monkeypatch, mode):
+def test_main_writes_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str)->None:
     _set_up_run(tmp_path, monkeypatch, mode)
 
     osem.main.main()
@@ -329,7 +331,7 @@ def test_main_writes_report(tmp_path, monkeypatch, mode):
 
 
 @pytest.mark.parametrize("mode", ["cashflow", "unit_linked"])
-def test_main_ends_with_the_portfolio_still_held(tmp_path, monkeypatch, mode):
+def test_main_ends_with_the_portfolio_still_held(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str)->None:
     # Nothing is sold just because the run ends: the equities and the bonds that mature after the
     # last date are still held at market value, and no terminal value is paid out
     _set_up_run(tmp_path, monkeypatch, mode)
@@ -346,7 +348,7 @@ def test_main_ends_with_the_portfolio_still_held(tmp_path, monkeypatch, mode):
     assert last["End market value"] + last["End cash"] > 0
 
 
-def test_main_writes_report_without_policies(tmp_path: Path, monkeypatch):
+def test_main_writes_report_without_policies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)->None:
     _set_up_run(tmp_path, monkeypatch, "unit_linked")
     policies = tmp_path / FIXTURE_INPUT / "Unit_Linked_Policies.csv"
     header = policies.read_text(encoding="utf-8-sig").splitlines()[0]
@@ -365,7 +367,7 @@ def test_main_writes_report_without_policies(tmp_path: Path, monkeypatch):
     assert all(check["passed"] for check in data["checks"])
 
 
-def test_main_stops_when_the_assets_run_out(tmp_path: Path, monkeypatch)->None:
+def test_main_stops_when_the_assets_run_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)->None:
     _set_up_run(tmp_path, monkeypatch, "unit_linked")
     # Policy values twenty times the assets: the payouts sell the whole portfolio within a few years
     policies = tmp_path / FIXTURE_INPUT / "Unit_Linked_Policies.csv"

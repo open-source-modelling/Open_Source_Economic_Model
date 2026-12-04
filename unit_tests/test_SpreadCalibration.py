@@ -15,6 +15,10 @@ import pytest
 from osem.BondClasses import CorpBond
 from osem.FrequencyClass import Frequency
 
+import numpy.typing as npt
+
+FloatArray = npt.NDArray[np.float64]
+
 
 class FlatCurve:
     """Stand-in for Curves with a flat annually compounded rate."""
@@ -22,7 +26,7 @@ class FlatCurve:
     def __init__(self, rate: float):
         self.rate = rate
 
-    def retrieve_rates(self, proj_step: int, target_mat: np.ndarray, type: str, spread: float) -> pd.DataFrame:
+    def retrieve_rates(self, proj_step: int, target_mat: FloatArray, type: str, spread: float) -> pd.DataFrame:
         target_mat = np.asarray(target_mat, dtype=float)
         return pd.DataFrame(data=(1 + self.rate + spread) ** (-target_mat), columns=["Discount"])
 
@@ -83,14 +87,14 @@ def _calibrate(bond: CorpBond, curve: FlatCurve) -> float:
     )
 
 
-def test_bracketed_bond_calibrates_to_its_market_price(bond: CorpBond, curve: FlatCurve):
+def test_bracketed_bond_calibrates_to_its_market_price(bond: CorpBond, curve: FlatCurve)-> None:
     spread = _calibrate(bond, curve)
 
     assert X_START < spread < X_END
     assert _price(bond, curve, spread) == pytest.approx(bond.market_price, abs=1e-5)
 
 
-def test_unbracketed_bond_raises_instead_of_returning_the_bracket_bound(bond: CorpBond, curve: FlatCurve):
+def test_unbracketed_bond_raises_instead_of_returning_the_bracket_bound(bond: CorpBond, curve: FlatCurve)-> None:
     # A market price far below the price at the widest spread in the bracket: the implied spread
     # is outside [x_start, x_end], so there is no root to find.
     cheap = replace(bond, market_price=10.0)
@@ -104,7 +108,7 @@ def test_unbracketed_bond_raises_instead_of_returning_the_bracket_bound(bond: Co
     assert str(cheap.asset_id) in message
 
 
-def test_root_on_the_bracket_bound_still_returns_that_bound(bond: CorpBond, curve: FlatCurve):
+def test_root_on_the_bracket_bound_still_returns_that_bound(bond: CorpBond, curve: FlatCurve)-> None:
     # The bracket check must sit after the endpoint checks, so a bond that prices exactly at one
     # end of the bracket is calibrated rather than rejected.
     at_bound = replace(bond, market_price=_price(bond, curve, X_END))
