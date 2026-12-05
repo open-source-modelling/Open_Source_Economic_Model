@@ -266,8 +266,9 @@ def reconcile_results(results: pd.DataFrame, history: pd.DataFrame) -> List[Dict
     checks = [
         _check("Asset movements add up to closing assets", total.shift(1).iloc[1:] + flows - closing, closing),
         _check(
-            "Equities and bonds add up to market value",
-            results["Equity market value"] + results["Bond market value"] - results["End market value"],
+            "Equities, bonds and indices add up to market value",
+            results["Equity market value"] + results["Bond market value"] + results["Index market value"]
+            - results["End market value"],
             results["End market value"],
         ),
         _check(
@@ -347,6 +348,7 @@ def build_report_data(results: pd.DataFrame, history: pd.DataFrame) -> Dict[str,
         "equity": _values(results["Equity market value"]),
         "corporate_bond": _values(results["Corporate bond market value"]),
         "government_bond": _values(results["Government bond market value"]),
+        "index": _values(results["Index market value"]),
         "cash": _values(results["End cash"]),
         "total": _values(total),
         "cash_before_trade": _values(results["Cash before trade"]),

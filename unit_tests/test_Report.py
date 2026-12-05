@@ -38,10 +38,11 @@ def cashflow_results() -> pd.DataFrame:
     return pd.DataFrame({
         **_common_columns(),
         "End market value": [900.0, 1020.0, 1070.0],
-        "Equity market value": [400.0, 450.0, 1000.0],
+        "Equity market value": [350.0, 420.0, 960.0],
         "Bond market value": [500.0, 570.0, 70.0],
         "Government bond market value": [200.0, 300.0, 70.0],
         "Corporate bond market value": [300.0, 270.0, 0.0],
+        "Index market value": [50.0, 30.0, 40.0],
         "Cash before trade": [NO_VALUE, 100.0, 70.0],
         "Liability cash flow": [NO_VALUE, -15.0, 0.0],
         "Remaining liability payments": [15.0, 0.0, 0.0],
@@ -56,10 +57,11 @@ def unit_linked_results() -> pd.DataFrame:
     return pd.DataFrame({
         **columns,
         "End market value": [900.0, 995.0, 769.5],
-        "Equity market value": [400.0, 430.0, 700.0],
+        "Equity market value": [380.0, 400.0, 650.0],
         "Bond market value": [500.0, 565.0, 69.5],
         "Government bond market value": [100.0, 200.0, 0.0],
         "Corporate bond market value": [400.0, 365.0, 69.5],
+        "Index market value": [20.0, 30.0, 50.0],
         "Cash before trade": [NO_VALUE, 75.0, -205.5],
         "Liability cash flow": [NO_VALUE] * 3,
         "Remaining liability payments": [NO_VALUE] * 3,
@@ -110,6 +112,12 @@ def test_bonds_are_split_into_corporate_and_government(cashflow_results: pd.Data
     data = build_report_data(cashflow_results, pd.DataFrame())
     assert data["government_bond"] == [200.0, 300.0, 70.0]
     assert data["corporate_bond"] == [300.0, 270.0, 0.0]
+
+
+def test_indices_are_a_series_of_their_own(cashflow_results: pd.DataFrame)-> None:
+    data = build_report_data(cashflow_results, pd.DataFrame())
+    assert data["index"] == [50.0, 30.0, 40.0]
+    assert data["equity"] == [350.0, 420.0, 960.0]
 
 
 def test_price_change_adds_back_bond_redemption(cashflow_results: pd.DataFrame)-> None:
@@ -198,14 +206,22 @@ def test_reconciliation_catches_government_bonds_outside_bond_value(cashflow_res
     cashflow_results.loc[DATES[1], "Government bond market value"] = value
     checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame()))
     assert not checks["Government bonds are part of bond market value"]["passed"]
-    assert checks["Equities and bonds add up to market value"]["passed"]
+    assert checks["Equities, bonds and indices add up to market value"]["passed"]
 
 
 def test_reconciliation_catches_a_wrong_closing_balance(cashflow_results:pd.DataFrame)-> None:
     cashflow_results.loc[DATES[2], "End market value"] = 1071.0
     checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame()))
     assert not checks["Asset movements add up to closing assets"]["passed"]
-    assert not checks["Equities and bonds add up to market value"]["passed"]
+    assert not checks["Equities, bonds and indices add up to market value"]["passed"]
+
+
+def test_reconciliation_catches_indices_left_out_of_market_value(cashflow_results:pd.DataFrame)-> None:
+    # As if main.py valued the indices but did not count them in the end market value
+    cashflow_results.loc[DATES[1], "Index market value"] = 31.0
+    checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame()))
+    assert not checks["Equities, bonds and indices add up to market value"]["passed"]
+    assert checks["Asset movements add up to closing assets"]["passed"]
 
 
 def test_reconciliation_treats_a_missing_value_as_a_failure(cashflow_results:pd.DataFrame)-> None:
@@ -310,7 +326,8 @@ def test_main_writes_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod
     results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
     assert results["Equity market value"].notna().all()
     assert results["Bond market value"].notna().all()
-    assert results.columns[-1] == "Corporate bond market value"
+    assert results["Index market value"].notna().all()
+    assert results.columns[-1] == "Index market value"
 
 
 @pytest.mark.parametrize("mode", ["cashflow", "unit_linked"])
@@ -325,10 +342,66 @@ def test_main_ends_with_the_portfolio_still_held(tmp_path: Path, monkeypatch: py
     last = results.iloc[-1]
     assert last["Equity market value"] > 0
     assert last["Bond market value"] > 0
+    assert last["Index market value"] > 0
     assert "Terminal cash flow" not in results.columns
     # A surplus on the last date is kept as cash, never invested; a shortfall is still covered
     assert last["End cash"] >= -1e-6
     assert last["End market value"] + last["End cash"] > 0
+
+
+def _grown_value(holdings: pd.DataFrame, rate: pd.Series, years: float) -> float:
+    return float((holdings["Units"] * holdings["Market_Price"] * (1 + rate) ** years).sum())
+
+
+def test_main_values_the_indices_and_grows_them_at_their_net_rate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)->None:
+    # The fixture holds 10 units of each of its 15 indices, 22,310 in all. trade() scales every
+    # holding by the same factor, so index value / equity value at the end of year 1 is the same
+    # as with no trading: each grown at its own rate, the indices net of their fee
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    indices = pd.read_csv(tmp_path / FIXTURE_INPUT / "Index_Portfolio.csv")
+    equities = pd.read_csv(tmp_path / FIXTURE_INPUT / "Equity_Portfolio.csv")
+
+    osem.main.main()
+
+    results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
+    assert results["Index market value"].iloc[0] == pytest.approx(22310.0)
+    assert (results["Index market value"] > 0).all()
+    years = (pd.Timestamp(results.index[1]) - pd.Timestamp(results.index[0])).days / 365.25
+    # The fee is taken from the year's growth factor: (1 + return) * (1 - fee) - 1
+    net_rate = (1 + indices["Total_Return_Rate"]) * (1 - indices["Index_Fee"]) - 1
+    grown_indices = _grown_value(indices, net_rate, years)
+    grown_equities = _grown_value(equities, equities["Growth_Rate"], years)
+    first_year = results.iloc[1]
+    assert first_year["Index market value"] / first_year["Equity market value"] == pytest.approx(
+        grown_indices / grown_equities
+    )
+
+
+def test_main_rejects_an_index_that_reuses_an_equity_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)->None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    equity_id = pd.read_csv(tmp_path / FIXTURE_INPUT / "Equity_Portfolio.csv")["Asset_ID"].iloc[0]
+    index_file = tmp_path / FIXTURE_INPUT / "Index_Portfolio.csv"
+    lines = index_file.read_text(encoding="utf-8-sig").splitlines()
+    lines[1] = equity_id + lines[1][lines[1].index(","):]
+    index_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=equity_id):
+        osem.main.main()
+
+
+def test_main_runs_without_indices(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)->None:
+    # The index file is required but may hold no positions: the column is then zero throughout
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    index_file = tmp_path / FIXTURE_INPUT / "Index_Portfolio.csv"
+    header = index_file.read_text(encoding="utf-8-sig").splitlines()[0]
+    index_file.write_text(header + "\n", encoding="utf-8")
+
+    osem.main.main()
+
+    results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
+    assert (results["Index market value"] == 0.0).all()
+    data = _report_data((tmp_path / "Output" / "Report.html").read_text(encoding="utf-8"))
+    assert all(check["passed"] for check in data["checks"])
 
 
 def test_main_writes_report_without_policies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)->None:

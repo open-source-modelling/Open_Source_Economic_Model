@@ -10,6 +10,7 @@ from osem.SocietyClass import Society
 from osem.BondClasses import BondPortfolio, CorpBond, FixedCouponBond, GovBond, bonds_by_asset_id
 from osem.ConfigurationClass import Configuration
 from osem.EquityClasses import EquitySharePortfolio
+from osem.IndexClasses import TotalReturnIndexPortfolio, indices_by_asset_id
 from osem.UnitLinkedClasses import UnitLinkedPortfolio, UnitLinkedFund, UnitLinkedPolicy
 from osem.ImportData import (
     get_configuration,
@@ -19,6 +20,7 @@ from osem.ImportData import (
     get_equity_share,
     get_corporate_bonds,
     get_government_bonds,
+    get_total_return_indices,
     get_liability,
     get_unit_linked_policies,
     get_unit_linked_fund,
@@ -142,6 +144,7 @@ def main() -> None:
     liability_cashflow_file = conf.input_liability_cashflow
     corporate_bond_portfolio_file = conf.input_corporate_bond_portfolio
     government_bond_portfolio_file = conf.input_government_bond_portfolio
+    index_portfolio_file = conf.input_index_portfolio
 
     # Import run parameters
     logger.info("Importing run parameters")
@@ -193,6 +196,16 @@ def main() -> None:
     # Rows of each bond type in the bond DataFrames, for the market value of each type
     corp_ids = bd_ptf.asset_ids_of(CorpBond)
     gov_ids = bd_ptf.asset_ids_of(GovBond)
+
+    logger.info("Import total return indices")
+    # indices_by_asset_id raises if two indices share an asset id
+    ix_ptf = TotalReturnIndexPortfolio(indices_by_asset_id(get_total_return_indices(index_portfolio_file)))
+    # Each asset class has its own DataFrames, but an asset id names one position across the
+    # whole portfolio, so an index may not reuse the id of an equity or a bond
+    shared_ids = sorted(set(ix_ptf.indices) & (set(eq_input) | set(bond_input)))
+    if shared_ids:
+        raise ValueError(f"Index asset ids also used by an equity or a bond: {', '.join(shared_ids)}")
+
     # GENERATE ALL SYNTHETIC EQUITIES HERE
     # synt_equity_portfolio
 
@@ -248,6 +261,10 @@ def main() -> None:
     bd_price_df, bd_zspread_df, bd_units_df = bd_ptf.init_bond_portfolio_to_dataframe(
         modelling_date=settings.modelling_date
     )
+    # The growth rate of each index is already net of its own index fee
+    ix_price_df, ix_growth_df, ix_units_df = ix_ptf.init_index_portfolio_to_dataframe(
+        modelling_date=settings.modelling_date
+    )
 
     bank_account = pd.DataFrame(data=[cash.bank_account], columns=[settings.modelling_date])
 
@@ -265,7 +282,8 @@ def main() -> None:
 
     ### -------- PREPARE OUTPUT DATA FRAMES --------###
     prev_mkt_value = portfolio_market_value(
-        [Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df)], settings.modelling_date
+        [Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df), Holdings(ix_price_df, ix_units_df)],
+        settings.modelling_date,
     )
 
     ul_reserve_t0 = None
@@ -310,6 +328,7 @@ def main() -> None:
         "Corporate bond market value": [
             holdings_market_value(bd_price_df.loc[corp_ids], bd_units_df.loc[corp_ids], settings.modelling_date)
         ],
+        "Index market value": [holdings_market_value(ix_price_df, ix_units_df, settings.modelling_date)],
         }
     
     summary_df = pd.DataFrame(data = ini_out, index=[settings.modelling_date]) 
@@ -339,11 +358,13 @@ def main() -> None:
     for current_date in dates_of_interest.values:
         logger.info("Set last period's values as initial point for this period")
         init_mkt_value = portfolio_market_value(
-            [Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df)], previous_date
+            [Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df), Holdings(ix_price_df, ix_units_df)],
+            previous_date,
         )
         # Total value of portfolio after growth
         eq_units_df[current_date] = eq_units_df[previous_date]
         bd_units_df[current_date] = bd_units_df[previous_date]
+        ix_units_df[current_date] = ix_units_df[previous_date]
     
         bank_account[current_date] = bank_account[previous_date]
         if use_unit_linked:
@@ -396,6 +417,15 @@ def main() -> None:
             time_frac=time_frac,
         )
 
+        logger.info("Calculate index levels in new period")
+        ix_price_df = grow_prices(
+            price=ix_price_df,
+            growth_rate=ix_growth_df[settings.modelling_date],
+            previous_date=previous_date,
+            current_date=current_date,
+            time_frac=time_frac,
+        )
+
         logger.info("Calculate market value of fixed income portfolio in new period")
         bd_price_df[current_date] = bd_price_df[previous_date]
         
@@ -410,7 +440,8 @@ def main() -> None:
                                                   date_of_interest = current_date)
 
         total_market_value: float = portfolio_market_value(
-            [Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df)], current_date
+            [Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df), Holdings(ix_price_df, ix_units_df)],
+            current_date,
         )
         
         portfolio_return: float = portfolio_total_return(
@@ -468,10 +499,14 @@ def main() -> None:
         summary_df.loc[current_date, "Cash before trade"] = float(bank_account[current_date].iloc[0])
         # Proportional trading without factors. On the last date the run ends with the portfolio
         # as held: a shortfall is still covered by selling, but surplus cash is not invested.
-        (eq_units_df, bd_units_df), bank_account = trade(
+        (eq_units_df, bd_units_df, ix_units_df), bank_account = trade(
             current_date=current_date,
             bank_account=bank_account,
-            asset_classes=[Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df)],
+            asset_classes=[
+                Holdings(eq_price_df, eq_units_df),
+                Holdings(bd_price_df, bd_units_df),
+                Holdings(ix_price_df, ix_units_df),
+            ],
             invest_surplus=current_date != settings.end_date,
         )
 
@@ -479,7 +514,8 @@ def main() -> None:
         logger.info("Log final positions and prepare for entering next modelling period")
         summary_df.loc[current_date, "End cash"] = float(bank_account[current_date].iloc[0])
         summary_df.loc[current_date, "End market value"] = portfolio_market_value(
-            [Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df)], current_date
+            [Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df), Holdings(ix_price_df, ix_units_df)],
+            current_date,
         )
         summary_df.loc[current_date, "Equity market value"] = holdings_market_value(eq_price_df, eq_units_df, current_date)
         summary_df.loc[current_date, "Bond market value"] = holdings_market_value(bd_price_df, bd_units_df, current_date)
@@ -489,10 +525,12 @@ def main() -> None:
         summary_df.loc[current_date, "Corporate bond market value"] = holdings_market_value(
             bd_price_df.loc[corp_ids], bd_units_df.loc[corp_ids], current_date
         )
+        summary_df.loc[current_date, "Index market value"] = holdings_market_value(ix_price_df, ix_units_df, current_date)
 
         previous_date = current_date
         prev_mkt_value = portfolio_market_value(
-            [Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df)], current_date
+            [Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df), Holdings(ix_price_df, ix_units_df)],
+            current_date,
         )
 
         end_cash = float(bank_account[current_date].iloc[0])
