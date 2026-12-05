@@ -8,6 +8,7 @@ import numpy.typing as npt
 from osem.BondClasses import CorpBond, BondPortfolio
 from osem.FrequencyClass import Frequency
 from osem.MainLoop import (
+    Holdings,
     assets_exhausted,
     create_cashflow_dataframe,
     find_terminated_positions,
@@ -89,9 +90,9 @@ def test_outflow_larger_than_the_portfolio_exhausts_the_assets():
     bd_units = pd.DataFrame(columns=[t0], dtype=float)
     bank_account = pd.DataFrame({t0: [-1500.0]})  # Owes more than the 1000 the portfolio is worth
 
-    eq_units, bd_units, bank_account = trade(t0, bank_account, eq_units, eq_price, bd_units, bd_price)
+    (eq_units, bd_units), bank_account = trade(t0, bank_account, [Holdings(eq_price, eq_units), Holdings(bd_price, bd_units)])
 
-    market_value = portfolio_market_value(eq_price, eq_units, bd_price, bd_units, t0)
+    market_value = portfolio_market_value([Holdings(eq_price, eq_units), Holdings(bd_price, bd_units)], t0)
     cash = float(bank_account[t0].iloc[0])
     assert market_value == pytest.approx(0.0)
     assert cash == pytest.approx(-500.0)
@@ -111,7 +112,7 @@ def test_trade_invests_a_surplus_by_default():
     t0 = date(2023, 4, 29)
     eq_units, eq_price, bd_units, bd_price, bank_account = _one_equity_portfolio(t0, 500.0)
 
-    eq_units, bd_units, bank_account = trade(t0, bank_account, eq_units, eq_price, bd_units, bd_price)
+    (eq_units, bd_units), bank_account = trade(t0, bank_account, [Holdings(eq_price, eq_units), Holdings(bd_price, bd_units)])
 
     assert float(eq_units.loc["XXEQ00000014", t0]) == pytest.approx(15.0)
     assert float(bank_account[t0].iloc[0]) == pytest.approx(0.0)
@@ -122,7 +123,9 @@ def test_trade_keeps_a_surplus_as_cash_when_told_not_to_invest_it():
     t0 = date(2023, 4, 29)
     eq_units, eq_price, bd_units, bd_price, bank_account = _one_equity_portfolio(t0, 500.0)
 
-    eq_units, bd_units, bank_account = trade(t0, bank_account, eq_units, eq_price, bd_units, bd_price, invest_surplus=False)
+    (eq_units, bd_units), bank_account = trade(
+        t0, bank_account, [Holdings(eq_price, eq_units), Holdings(bd_price, bd_units)], invest_surplus=False
+    )
 
     assert float(eq_units.loc["XXEQ00000014", t0]) == pytest.approx(10.0)
     assert float(bank_account[t0].iloc[0]) == pytest.approx(500.0)
@@ -132,10 +135,54 @@ def test_trade_still_covers_a_shortfall_when_told_not_to_invest_a_surplus():
     t0 = date(2023, 4, 29)
     eq_units, eq_price, bd_units, bd_price, bank_account = _one_equity_portfolio(t0, -300.0)
 
-    eq_units, bd_units, bank_account = trade(t0, bank_account, eq_units, eq_price, bd_units, bd_price, invest_surplus=False)
+    (eq_units, bd_units), bank_account = trade(
+        t0, bank_account, [Holdings(eq_price, eq_units), Holdings(bd_price, bd_units)], invest_surplus=False
+    )
 
     assert float(eq_units.loc["XXEQ00000014", t0]) == pytest.approx(7.0)
     assert float(bank_account[t0].iloc[0]) == pytest.approx(0.0)
+
+
+def _three_asset_classes(t0: date) -> list[Holdings]:
+    # Equities worth 1000, bonds worth 1900 and a third asset class, as the total return
+    # indices will be, worth 2100: 5000 in all
+    equities = Holdings(
+        price=pd.DataFrame({t0: [100.0]}, index=["XXEQ00000014"]),
+        units=pd.DataFrame({t0: [10.0]}, index=["XXEQ00000014"]),
+    )
+    bonds = Holdings(
+        price=pd.DataFrame({t0: [95.0]}, index=["XS0000000007"]),
+        units=pd.DataFrame({t0: [20.0]}, index=["XS0000000007"]),
+    )
+    indices = Holdings(
+        price=pd.DataFrame({t0: [50.0, 20.0]}, index=["XXIX00000011", "XXIX00000029"]),
+        units=pd.DataFrame({t0: [30.0, 30.0]}, index=["XXIX00000011", "XXIX00000029"]),
+    )
+    return [equities, bonds, indices]
+
+
+@pytest.mark.parametrize(
+    "cash, factor",
+    [
+        (500.0, 1.1),  # A surplus of 10% of the portfolio buys 10% more of every position
+        (-1000.0, 0.8),  # A shortfall of 20% of the portfolio sells 20% of every position
+    ],
+)
+def test_trade_scales_every_asset_class_by_the_same_percentage(cash: float, factor: float) -> None:
+    t0 = date(2023, 4, 29)
+    asset_classes = _three_asset_classes(t0)
+    units_before = [np.array(asset_class.units[t0], dtype=np.float64) for asset_class in asset_classes]
+    bank_account = pd.DataFrame({t0: [cash]})
+
+    units_after, bank_account = trade(t0, bank_account, asset_classes)
+
+    # The units come back in the order the asset classes were given, as the same tables
+    assert len(units_after) == 3
+    for asset_class, before, after in zip(asset_classes, units_before, units_after):
+        assert after is asset_class.units
+        np.testing.assert_allclose(np.asarray(after[t0], dtype=np.float64), before * factor)
+    assert float(bank_account[t0].iloc[0]) == pytest.approx(0.0)
+    assert portfolio_market_value(asset_classes, t0) == pytest.approx(5000.0 + cash)
 
 
 def test_bond_maturity_is_not_reported_as_loss(maturing_bond: CorpBond):
@@ -158,7 +205,7 @@ def test_bond_maturity_is_not_reported_as_loss(maturing_bond: CorpBond):
 
     eq_price_df = pd.DataFrame(columns=[t0, t1], dtype=float)
     eq_units_df = pd.DataFrame(columns=[t0, t1], dtype=float)
-    start_market_value = portfolio_market_value(eq_price_df, eq_units_df, bd_price_df, bd_units_df, t0)
+    start_market_value = portfolio_market_value([Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df)], t0)
 
     # Same order of steps as the main loop in main.py
     bd_units_df[t1] = bd_units_df[t0]
@@ -179,7 +226,7 @@ def test_bond_maturity_is_not_reported_as_loss(maturing_bond: CorpBond):
         bond_price_df=bd_price_df,
         date_of_interest=t1,
     )
-    end_market_value = portfolio_market_value(eq_price_df, eq_units_df, bd_price_df, bd_units_df, t1)
+    end_market_value = portfolio_market_value([Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df)], t1)
 
     # The mechanism behind the bug: no flows left, so the bond reprices to zero
     assert bd_price_df.loc["XS0000000007", t1] == pytest.approx(0.0)

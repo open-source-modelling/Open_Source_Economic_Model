@@ -133,7 +133,7 @@ Note: `Configuration` also stores paths for `input_param_no_VA` and `input_sprea
 
 ### Assets
 
-- **Equities:** deterministic growth each period using the fixed per-asset `eq_growth_df[modelling_date]` column; not re-priced via DCF in the loop. Growth is scaled by `time_frac = (current_date - previous_date).days / 365.25`. Equities are never sold because the run ends: `main.py` builds no terminal flows, so they are held at market value on the last date (`EquitySharePortfolio.create_terminal_flows` stays for the notebooks and `bisection_growth`)
+- **Equities:** deterministic growth each period using the fixed per-asset `eq_growth_df[modelling_date]` column, applied by `grow_prices`; not re-priced via DCF in the loop. Growth is scaled by `time_frac = (current_date - previous_date).days / 365.25`. Equities are never sold because the run ends: `main.py` builds no terminal flows, so they are held at market value on the last date (`EquitySharePortfolio.create_terminal_flows` stays for the notebooks and `bisection_growth`)
 - **Bonds:** carry forward `bd_price_df[previous_date]` into the new column, then DCF repricing each period via `price_bond_portfolio` (remaining flows discounted to `current_date` on the year `proj_period + 1` curve); z-spread calibrated once at t0 via `calibrate_bond_portfolio` (stored in `bd_zspread_df`, not on the bond instances). Corporate and government bonds go through all of this together: `main.py` loads both files into one `BondPortfolio`, so they share `cpn_df`, `not_df` and the `bd_*` tables, and their asset ids must not overlap. A bond keeps its whole schedule to maturity, even past `Settings.end_date`: `generate_coupon_dates` and `create_single_maturity` take no end date, so the t0 calibration sees the real bond, and a bond still alive at the end of the run is not redeemed at par there but held at its market value on the last date. Flows dated after `end_date` stay in `cpn_df` / `not_df` and only feed the pricing
 
 ### Liabilities
@@ -145,8 +145,8 @@ Selected by `Settings.liability_mode` from `Input/Parameters.csv` (default `cash
 
 ### Trading
 
-- `trade()` in `MainLoop.py` proportionally buys or sells equities and bonds to drive `bank_account` toward zero. On the last date `main.py` passes `invest_surplus=False`, so a shortfall is still covered by selling but a surplus stays in the bank account and the run ends with the portfolio as held
-- Use `portfolio_market_value()` for combined equity + bond market value at a date (used in `trade()` and `main.py`)
+- `trade()` in `MainLoop.py` proportionally buys or sells every asset class it is given (a list of `Holdings`; in `main.py` the equities and the bonds), scaling every position by the same percentage, to drive `bank_account` toward zero. On the last date `main.py` passes `invest_surplus=False`, so a shortfall is still covered by selling but a surplus stays in the bank account and the run ends with the portfolio as held
+- Use `portfolio_market_value()` for the combined market value of all asset classes at a date (used in `trade()` and `main.py`)
 
 ### Main loop helpers (`MainLoop.py`)
 
@@ -157,7 +157,8 @@ Selected by `Settings.liability_mode` from `Input/Parameters.csv` (default `cash
 | `set_dates_of_interest(modelling_date, end_date)` | Annual projection date schedule (anniversaries of the modelling date, last one = `end_date`) |
 | `sum_series(values)` | Add up a Series in order, keeping NaN visible in the total (`Series.sum` would skip it) |
 | `running_total(values)` | Plain running total in index order (no compensated summation); used for the unit-linked premium and fee totals so they match the per-policy loop they replaced |
-| `portfolio_market_value(eq_price, eq_units, bd_price, bd_units, as_of)` | Total invested assets MV at a date column |
+| `Holdings(price, units)` | Frozen dataclass holding the price and units tables of one asset class; `portfolio_market_value` and `trade` take a list of them, one per asset class |
+| `portfolio_market_value(asset_classes, as_of)` | Total invested assets MV at a date column: the MV of each `Holdings` in the list, added up in order |
 | `holdings_market_value(price, units, as_of)` | MV of the holdings in the given price and units tables at a date column; pass one asset class's tables to get that class's MV |
 | `remaining_liability_payments(cash_flows)` | Undiscounted total of liability flows not yet expired |
 | `portfolio_total_return(start_market_value, end_market_value, asset_income)` | Period total return including asset cash flows received; feeds UL capitalisation. Raises `ValueError` if the start market value is not above 0 |
@@ -165,7 +166,8 @@ Selected by `Settings.liability_mode` from `Input/Parameters.csv` (default `cash
 | `process_expired_cf` / `process_expired_liab` | Expire cash flows, return cash amount and shrunk DataFrames |
 | `find_terminated_positions` / `liquidate_positions` | Identify positions whose final flow expired (in `main.py`, bonds whose notional was repaid; call before `process_expired_cf`) and zero their units so the paid-out value is not also kept in MV |
 | `calculate_expired_dates` | Internal helper: dates on or before the deadline |
-| `trade` | Proportional buy/sell to balance `bank_account` toward zero; with `invest_surplus=False` (what `main.py` passes on `Settings.end_date`) it only sells to cover a shortfall and leaves a surplus as cash |
+| `grow_prices(price, growth_rate, previous_date, current_date, time_frac)` | Grow each price at its own fixed annual rate over `time_frac` years into the `current_date` column; the equity growth step in `main.py` |
+| `trade(current_date, bank_account, asset_classes, invest_surplus)` | Proportional buy/sell of every asset class in `asset_classes` to balance `bank_account` toward zero; returns the units tables in the order given and the bank account. With `invest_surplus=False` (what `main.py` passes on `Settings.end_date`) it only sells to cover a shortfall and leaves a surplus as cash |
 | `process_unit_linked_period` / `capitalize_policies` / `apply_premiums` / `apply_admin_fees` / `apply_mortality` / `apply_lapse` | Unit-linked period mechanics |
 | `find_policy_exits` / `record_policy_history` | Identify the policies a mortality or lapse step removed, and build the rows of `UL_Policy_History.csv` |
 
@@ -175,7 +177,7 @@ Selected by `Settings.liability_mode` from `Input/Parameters.csv` (default `cash
 2. Expire cash flows in sequence, crediting/debiting `bank_account` and logging each to `summary_df`:
    - Dividends (`div_df`), coupons (`cpn_df`), bond notional (`not_df`) via `process_expired_cf`. Equities have no terminal flow: they are not sold at the end of the run
    - Liabilities (`liab_df`) via `process_expired_liab` when `liability_mode=cashflow`
-3. Mark-to-market: apply equity growth using `eq_growth_df[modelling_date]` and `time_frac`; carry bond prices forward then reprice via `price_bond_portfolio`; record after-growth MV and the period total return (`portfolio_total_return`, which adds back the dividends, coupons and bond notionals credited in step 2 — matured bonds reprice to zero, so a price-only return would book their redemption as a loss)
+3. Mark-to-market: apply equity growth with `grow_prices` (rate `eq_growth_df[modelling_date]`, scaled by `time_frac`); carry bond prices forward then reprice via `price_bond_portfolio`; record after-growth MV and the period total return (`portfolio_total_return`, which adds back the dividends, coupons and bond notionals credited in step 2 — matured bonds reprice to zero, so a price-only return would book their redemption as a loss)
 4. If `liability_mode=unit_linked`: `process_unit_linked_period` (capitalize, premiums, fees, mortality, lapse); update `bank_account` and `company_account`; record each policy's value and exit with `record_policy_history`
 5. Liquidate bonds that matured in step 2 (`liquidate_positions`), record `Cash before trade`, then proportional `trade()`; on `Settings.end_date` with `invest_surplus=False`, so surplus cash is not reinvested
 6. Log period-end cash, end market value, the equity and bond split, and the government and corporate bond market values (rows picked with `bd_ptf.asset_ids_of`) to `summary_df`; set `previous_date = current_date`. If `assets_exhausted`, save `Results.csv` up to this date and raise `RuntimeError`: the outflows exceeded the whole portfolio, usually because the assets at the modelling date are too small for the liabilities. Otherwise advance `proj_period`
@@ -210,7 +212,7 @@ Follow these patterns when adding or changing code. Prefer the style in `MainLoo
 
 - `EquitySharePortfolio` and `BondPortfolio` always hold a dict: passing `None` or nothing gives an empty one. Do not add `None` checks on `equity_share` or `bonds`.
 
-- Mirror this shape when adding a new asset class: dataclass for the instrument, portfolio wrapper for aggregation, `get_*` loader in `ImportData.py`.
+- Mirror this shape when adding a new asset class: dataclass for the instrument, portfolio wrapper for aggregation, `get_*` loader in `ImportData.py`. Its price and units tables then join the others as one more `Holdings` in the `portfolio_market_value` and `trade` calls in `main.py`; those functions need no change.
 
 ### Cash-flow pipeline
 
@@ -282,6 +284,7 @@ When adding a new date column in the loop, carry forward from `previous_date`, t
   ```
 
 - Use `portfolio_market_value()` for combined MV; do not add new inline `sum(...)` in `main.py` or `trade()`. For other Series totals in `MainLoop.py`, use `sum_series()`.
+- Pass `portfolio_market_value()` and `trade()` one `Holdings(price, units)` per asset class, built in the call from the current tables (`[Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df)]`). Do not keep such a list from before the loop: a step that returns a new table instead of changing the old one would leave the list pointing at the old table. `trade()` returns the units in the order given, so unpack them in that order: `(eq_units_df, bd_units_df), bank_account = trade(...)`.
 - The unit-linked policy steps (`capitalize_policies`, `apply_premiums`, `apply_admin_fees`) work on whole columns. Do not go back to one `.loc[policy_id, date]` write per policy: with tens of thousands of policies that was about half of a run's time
 
 ### Class and file naming

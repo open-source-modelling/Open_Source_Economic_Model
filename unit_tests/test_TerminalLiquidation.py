@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 from osem.MainLoop import (
+    Holdings,
     find_terminated_positions,
     liquidate_positions,
     process_expired_cf,
@@ -77,7 +78,7 @@ def test_terminal_value_not_double_counted()-> None:
     ter_df = pd.DataFrame(data=[[110.0]], index=[EQ1], columns=[TERMINAL])
     unique_ter_dates = [TERMINAL]
 
-    after_growth_mv = portfolio_market_value(eq_price, eq_units, bd_price, bd_units, CURRENT)
+    after_growth_mv = portfolio_market_value([Holdings(eq_price, eq_units), Holdings(bd_price, bd_units)], CURRENT)
     assert after_growth_mv == pytest.approx(1100.0)
 
     terminated_ids = find_terminated_positions(unique_ter_dates, CURRENT, ter_df)
@@ -87,9 +88,9 @@ def test_terminal_value_not_double_counted()-> None:
     assert unique_ter_dates == []
 
     eq_units = liquidate_positions(eq_units, terminated_ids, CURRENT)
-    eq_units, bd_units, bank_account = trade(CURRENT, bank_account, eq_units, eq_price, bd_units, bd_price)
+    (eq_units, bd_units), bank_account = trade(CURRENT, bank_account, [Holdings(eq_price, eq_units), Holdings(bd_price, bd_units)])
 
-    end_mv = portfolio_market_value(eq_price, eq_units, bd_price, bd_units, CURRENT)
+    end_mv = portfolio_market_value([Holdings(eq_price, eq_units), Holdings(bd_price, bd_units)], CURRENT)
     end_cash = float(bank_account.loc[0, CURRENT])
 
     # Value moved from market value into cash, not duplicated

@@ -33,7 +33,9 @@ from osem.MainLoop import (
     process_expired_liab,
     find_terminated_positions,
     liquidate_positions,
+    grow_prices,
     trade,
+    Holdings,
     portfolio_market_value,
     holdings_market_value,
     remaining_liability_payments,
@@ -264,7 +266,7 @@ def main() -> None:
 
     ### -------- PREPARE OUTPUT DATA FRAMES --------###
     prev_mkt_value = portfolio_market_value(
-        eq_price_df, eq_units_df, bd_price_df, bd_units_df, settings.modelling_date
+        [Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df)], settings.modelling_date
     )
 
     ul_reserve_t0 = None
@@ -338,7 +340,7 @@ def main() -> None:
     for current_date in dates_of_interest.values:
         logger.info("Set last period's values as initial point for this period")
         init_mkt_value = portfolio_market_value(
-            eq_price_df, eq_units_df, bd_price_df, bd_units_df, previous_date
+            [Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df)], previous_date
         )
         # Total value of portfolio after growth
         eq_units_df[current_date] = eq_units_df[previous_date]
@@ -387,8 +389,13 @@ def main() -> None:
 
         # ------- CALCULATE GROWTH OF ASSET VALUE IN THIS PERIOD --------
         logger.info("Calculate market value of portfolio after stock growth")
-        eq_price_df[current_date] = eq_price_df[previous_date] * (
-                1 + eq_growth_df[settings.modelling_date]) ** time_frac
+        eq_price_df = grow_prices(
+            price=eq_price_df,
+            growth_rate=eq_growth_df[settings.modelling_date],
+            previous_date=previous_date,
+            current_date=current_date,
+            time_frac=time_frac,
+        )
 
         logger.info("Calculate market value of fixed income portfolio in new period")
         bd_price_df[current_date] = bd_price_df[previous_date]
@@ -404,7 +411,7 @@ def main() -> None:
                                                   date_of_interest = current_date)
 
         total_market_value: float = portfolio_market_value(
-            eq_price_df, eq_units_df, bd_price_df, bd_units_df, current_date
+            [Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df)], current_date
         )
         
         portfolio_return: float = portfolio_total_return(
@@ -462,13 +469,10 @@ def main() -> None:
         summary_df.loc[current_date, "Cash before trade"] = float(bank_account[current_date].iloc[0])
         # Proportional trading without factors. On the last date the run ends with the portfolio
         # as held: a shortfall is still covered by selling, but surplus cash is not invested.
-        eq_units_df, bd_units_df, bank_account = trade(
+        (eq_units_df, bd_units_df), bank_account = trade(
             current_date=current_date,
             bank_account=bank_account,
-            eq_units=eq_units_df,
-            eq_price=eq_price_df,
-            bd_units=bd_units_df,
-            bd_price=bd_price_df,
+            asset_classes=[Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df)],
             invest_surplus=current_date != settings.end_date,
         )
 
@@ -476,7 +480,7 @@ def main() -> None:
         logger.info("Log final positions and prepare for entering next modelling period")
         summary_df.loc[current_date, "End cash"] = float(bank_account[current_date].iloc[0])
         summary_df.loc[current_date, "End market value"] = portfolio_market_value(
-            eq_price_df, eq_units_df, bd_price_df, bd_units_df, current_date
+            [Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df)], current_date
         )
         summary_df.loc[current_date, "Equity market value"] = holdings_market_value(eq_price_df, eq_units_df, current_date)
         summary_df.loc[current_date, "Bond market value"] = holdings_market_value(bd_price_df, bd_units_df, current_date)
@@ -489,7 +493,7 @@ def main() -> None:
 
         previous_date = current_date
         prev_mkt_value = portfolio_market_value(
-            eq_price_df, eq_units_df, bd_price_df, bd_units_df, current_date
+            [Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df)], current_date
         )
 
         end_cash = float(bank_account[current_date].iloc[0])

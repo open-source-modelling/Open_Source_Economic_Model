@@ -4,7 +4,8 @@ import pandas as pd
 import datetime
 import datetime as dt
 import random
-from typing import Dict, List, Optional, cast
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Sequence, cast
 from dateutil.relativedelta import relativedelta
 from osem.SocietyClass import Society
 from osem.LiabilityClasses import Liability
@@ -157,6 +158,27 @@ def create_liabilities_df(liabilities: Liability) -> pd.DataFrame:
     cash_flows.index = [liabilities.liability_id]
     return cash_flows
 
+@dataclass(frozen=True)
+class Holdings:
+    """
+    The price and units tables of one asset class, such as the equities or the bonds. Both tables
+    have one row per asset_id and one column per modelling date, so units x price at a date is
+    the market value of each position. Keeping the two tables together means a price table
+    cannot be paired with the units of another asset class.
+
+    The dataclass is frozen, so a Holdings cannot be pointed at other tables, but the tables are
+    the caller's own DataFrames, not copies: trade() writes the new units into them.
+
+    Parameters
+    ----------
+    price : pd.DataFrame
+        Per-asset prices indexed by asset_id with date columns.
+    units : pd.DataFrame
+        Per-asset units indexed by asset_id with date columns.
+    """
+    price: pd.DataFrame
+    units: pd.DataFrame
+
 def holdings_market_value(price: pd.DataFrame, units: pd.DataFrame, as_of: dt.date) -> float:
     """
     Calculate the market value of the holdings in the given tables at a given date.
@@ -177,35 +199,63 @@ def holdings_market_value(price: pd.DataFrame, units: pd.DataFrame, as_of: dt.da
     """
     return sum_series(units[as_of] * price[as_of])
 
-def portfolio_market_value(
-    eq_price: pd.DataFrame,
-    eq_units: pd.DataFrame,
-    bd_price: pd.DataFrame,
-    bd_units: pd.DataFrame,
-    as_of: dt.date,
-) -> float:
+def portfolio_market_value(asset_classes: Sequence[Holdings], as_of: dt.date) -> float:
     """
-    Calculate total market value of the equity and bond portfolios at a given date.
+    Calculate the total market value of the invested portfolio at a given date: the market value
+    of each asset class, added up in the order given. The total is a plain running total, so with
+    the equities first and the bonds second it is exactly the equity value plus the bond value.
 
     Parameters
     ----------
-    eq_price : pd.DataFrame
-        Per-asset equity prices indexed by asset_id with date columns.
-    eq_units : pd.DataFrame
-        Per-asset equity units indexed by asset_id with date columns.
-    bd_price : pd.DataFrame
-        Per-asset bond prices indexed by asset_id with date columns.
-    bd_units : pd.DataFrame
-        Per-asset bond units indexed by asset_id with date columns.
+    asset_classes : Sequence[Holdings]
+        The price and units tables of each asset class in the portfolio, such as
+        [Holdings(eq_price, eq_units), Holdings(bd_price, bd_units)].
     as_of : dt.date
         Valuation date (column name in the price and units DataFrames).
 
     Returns
     -------
     float
-        Combined market value of equities and bonds at as_of.
+        Combined market value of all the asset classes at as_of; 0.0 if there are none.
     """
-    return holdings_market_value(eq_price, eq_units, as_of) + holdings_market_value(bd_price, bd_units, as_of)
+    total = 0.0
+    for asset_class in asset_classes:
+        total += holdings_market_value(asset_class.price, asset_class.units, as_of)
+    return total
+
+def grow_prices(
+    price: pd.DataFrame,
+    growth_rate: pd.Series,
+    previous_date: dt.date,
+    current_date: dt.date,
+    time_frac: float,
+) -> pd.DataFrame:
+    """
+    Grow the price of each asset from previous_date to current_date at its own fixed annual
+    growth rate, compounded over the part of a year between the two dates:
+    price[current_date] = price[previous_date] * (1 + growth_rate) ** time_frac.
+
+    Parameters
+    ----------
+    price : pd.DataFrame
+        Per-asset prices indexed by asset_id with date columns. The current_date column is
+        added, or replaced if it is already there.
+    growth_rate : pd.Series
+        Annual growth rate of each asset, indexed by asset_id.
+    previous_date : dt.date
+        The date the prices are grown from; must be a column of price.
+    current_date : dt.date
+        The date the prices are grown to.
+    time_frac : float
+        Years between the two dates, (current_date - previous_date).days / 365.25.
+
+    Returns
+    -------
+    pd.DataFrame
+        The price DataFrame, with the current_date column filled in.
+    """
+    price[current_date] = price[previous_date] * (1 + growth_rate) ** time_frac
+    return price
 
 def remaining_liability_payments(cash_flows: pd.DataFrame) -> float:
     """
@@ -398,9 +448,10 @@ def process_expired_liab(unique_dates: list[datetime.date], date_of_interest: dt
         unique_dates = [d for d in unique_dates if d not in expired_dates]
     return cash, cash_flows, unique_dates
 
-def trade(current_date: dt.date, bank_account: pd.DataFrame, eq_units: pd.DataFrame, eq_price: pd.DataFrame, bd_units: pd.DataFrame, bd_price: pd.DataFrame, invest_surplus: bool = True) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+def trade(current_date: dt.date, bank_account: pd.DataFrame, asset_classes: Sequence[Holdings], invest_surplus: bool = True) -> tuple[List[pd.DataFrame], pd.DataFrame]:
     """
-    Proportionally buy or sell equities and bonds to drive the bank account toward zero.
+    Proportionally buy or sell every asset class to drive the bank account toward zero. Every
+    position is scaled by the same percentage, so the portfolio keeps its mix.
     A shortfall is always covered by selling; a surplus is invested only if invest_surplus is
     True. main passes False on the last date, so the run ends with the cash left as cash.
 
@@ -410,48 +461,41 @@ def trade(current_date: dt.date, bank_account: pd.DataFrame, eq_units: pd.DataFr
         The modelling date for this trading step.
     bank_account : DataFrame
         Cash balance at each modelling date (single row).
-    eq_units : DataFrame
-        Equity units per asset_id at each modelling date.
-    eq_price : DataFrame
-        Equity prices per asset_id at each modelling date.
-    bd_units : DataFrame
-        Bond units per asset_id at each modelling date.
-    bd_price : DataFrame
-        Bond prices per asset_id at each modelling date.
+    asset_classes : Sequence[Holdings]
+        The price and units tables of each asset class that is traded, such as
+        [Holdings(eq_price, eq_units), Holdings(bd_price, bd_units)]. The units at
+        current_date are updated in these tables.
     invest_surplus : bool
         Whether a positive bank account is used to buy assets. If False, it is left as cash.
 
     Returns
     -------
-    tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]
-        Updated eq_units, bd_units, and bank_account DataFrames.
+    tuple[List[pd.DataFrame], pd.DataFrame]
+        The updated units table of each asset class, in the order of asset_classes, and the
+        updated bank_account DataFrame.
     """
     
-    total_market_value = portfolio_market_value(eq_price, eq_units, bd_price, bd_units, current_date)
+    total_market_value = portfolio_market_value(asset_classes, current_date)
 
     if total_market_value <= 0:
         pass
     elif bank_account[current_date][0] < 0:  # Sell assets
         percent_to_sell = min(1, -bank_account[current_date][0] / total_market_value)  # How much of the portfolio needs to be sold
-        eq_units[current_date] = eq_units[current_date] * (1 - percent_to_sell) 
-        bd_units[current_date] = bd_units[current_date] * (1 - percent_to_sell)
+        for asset_class in asset_classes:
+            asset_class.units[current_date] = asset_class.units[current_date] * (1 - percent_to_sell)
 
-        bank_account[current_date] += total_market_value - portfolio_market_value(
-            eq_price, eq_units, bd_price, bd_units, current_date
-        )
+        bank_account[current_date] += total_market_value - portfolio_market_value(asset_classes, current_date)
         
     elif bank_account[current_date][0] > 0 and invest_surplus:  # Buy assets
         percent_to_buy = bank_account[current_date][0] / total_market_value  # What % of the portfolio is the excess cash
-        eq_units[current_date] = eq_units[current_date] * (1 + percent_to_buy)  
-        bd_units[current_date] = bd_units[current_date] * (1 + percent_to_buy)  
-                    
-        bank_account[current_date] += total_market_value - portfolio_market_value(
-            eq_price, eq_units, bd_price, bd_units, current_date
-        )
+        for asset_class in asset_classes:
+            asset_class.units[current_date] = asset_class.units[current_date] * (1 + percent_to_buy)
+
+        bank_account[current_date] += total_market_value - portfolio_market_value(asset_classes, current_date)
     else:  # No cash to balance, or a surplus that is kept as cash
         pass
 
-    return eq_units, bd_units, bank_account
+    return [asset_class.units for asset_class in asset_classes], bank_account
 
 
 def capitalize_policies(
