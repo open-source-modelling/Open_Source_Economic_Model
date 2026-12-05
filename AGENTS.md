@@ -267,6 +267,7 @@ When adding a new date column in the loop, carry forward from `previous_date`, t
 ### Pricing and curves
 
 - Curve setup once in `main.py`; `curves` is read-only in the loop.
+- In the Smith-Wilson code (`sw_extrapolate` and friends), apply a diagonal matrix as an element-wise product (`p_ufr * (H @ (d * b))`), not by building it with `np.diag`/`np.identity`: same result, much faster on long maturity vectors.
 - Pricing calls `retrieve_rates(proj_period, maturities_numpy, "Discount", spread)`. The projected curve for year `k` has maturities measured from projection year `k`, so the two must match: `maturities_numpy` are year fractions from the **valuation date**, and `proj_period` is that date's projection year. In the main loop `proj_period` counts completed periods, so repricing at `current_date` passes `proj_period + 1`; the t0 calibration uses `0` and the modelling date.
 - **Equity spreads:** `spread_country + spread_sector + spread_stress`.
 - **Bond spreads:** z-spread calibrated once at t0 via bisection into `bd_zspread_df`, then read from the DataFrame during repricing (not from the bond's `zspread` field in the loop). This is the only spread in bond pricing: the country, sector and stress spreads, recovery rate and default probability on `CorpBond` are loaded but not used yet.
@@ -329,6 +330,10 @@ Do not introduce PascalCase or camelCase for a new function or method, even to v
   | `df.loc[row, date]` as a value to read | `df[date].loc[row]`, with `row` declared with the index's type before a loop over it (`row: str` for an asset table) |
   | `index=some_dict.keys()` in `pd.DataFrame(...)` | `index=list(some_dict.keys())` |
 
+- The same target covers `unit_tests/`: annotate fixtures and test parameters (`curves_1: Curves`, `tmp_path: Path`, `-> None`), and make a test stand-in subclass the class it replaces (`class FlatCurve(Curves)`) so it type-checks where the real one is expected.
+- `retrieve_rates` and `bisection_alpha` return `... | None`: narrow the result (`assert rates is not None` in tests) before indexing it.
+- When a validator checks the runtime type of an annotated field (an `asset_id` that callers may still pass as an `int`), read it with `cast(object, self.asset_id)` so the check is not flagged as redundant.
+- Iterate a dict directly (`for key in d`, `d.items()`), take its first key with `next(iter(d))`, and use `enumerate` instead of a hand-kept counter; not `d.keys()`, `list(d.keys())[0]` or `row += 1`.
 - Fixing a type warning must not change results. Do not swap `sum_series` for `Series.sum` or `np.sum`: the first skips NaN, and the second can change the last digits of a total. Compare `Output/Results.csv` in both liability modes after such a change.
 
 ### State mutation
@@ -426,7 +431,7 @@ Do not duplicate full methodology here. Refer to:
 
 - `Documentation/Unit_Linked_Methodology.md` / `Documentation/Unit_Linked_Methodology.html` — unit-linked MVP
 - `Documentation/OSEM_Documentation_draft.ipynb` — same content as notebook
-- `notebooks/prototypes/` — maintained topic-specific deep dives and their rendered PDFs
+- `notebooks/prototypes/` — maintained topic-specific deep dives and their rendered PDFs (`total_return_index.ipynb` is a draft for a planned index asset, blocked on sectors inside assets: no PDF, no production code yet)
 - `notebooks/examples/` — maintained example-output notebooks and their rendered PDFs
 
 ## Maintenance
