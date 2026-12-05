@@ -23,7 +23,7 @@ All production code is an installable package under `src/osem/` (`import osem`, 
 - **Run:** `python -m osem.main`, or the `osem` console-script installed by the editable install, from the repository root (so `ALM.ini`/`Input/`/`Output/` resolve via `os.getcwd()` as before — this did not change).
 - **Import inside the package:** modules import siblings as `from osem.CurvesClass import Curves`, never flat (`from CurvesClass import Curves`). Production code never imports from `unit_tests`: the tests import `osem`, so this creates a circular import that stops the model from loading. Check for stray editor auto-imports.
 - **Tests:** `unit_tests/*.py` import the same way (`from osem.CurvesClass import Curves`). `pyproject.toml` sets `pythonpath = ["src"]` under `[tool.pytest.ini_options]`, so `pytest` resolves `osem` without requiring the editable install.
-- **Notebooks:** each notebook locates the repo root by walking up for `ALM.ini`, then does `sys.path.insert(0, str(base_folder / "src"))` before importing `osem.*` — keep this bootstrap cell first if you add a new notebook that imports production code. Notebooks never read the live `Input/` or `Output/` folders: they load `notebooks/data/notebooks.ini`, which has the keys of `ALM.ini` and names a small, fixed input set in `notebooks/data/Input`, and `summary_charts.ipynb` reads `notebooks/data/Output/Results.csv`, which `python notebooks/data/make_results.py` regenerates.
+- **Notebooks:** each notebook locates the repo root by walking up for `ALM.ini`, then does `sys.path.insert(0, str(base_folder / "src"))` before importing `osem.*` — keep this bootstrap cell first if you add a new notebook that imports production code. Notebooks never read the live `Input/` or `Output/` folders: they load `notebooks/data/notebooks.ini`, which has the keys of `ALM.ini` and names a small, fixed input set in `notebooks/data/Input`, and `summary_charts.ipynb` and `total_return_index.ipynb` read `notebooks/data/Output/Results.csv`, which `python notebooks/data/make_results.py` regenerates.
 
 ### Two-layer design
 
@@ -241,7 +241,8 @@ instrument.create_single_cash_flows()
 
 | DataFrame | Index | Columns |
 |-----------|-------|---------|
-| `eq_price_df`, `eq_units_df`, `bd_price_df`, `bd_units_df`, `bd_zspread_df` | `asset_id` | modelling dates |
+| `eq_price_df`, `eq_units_df`, `bd_price_df`, `bd_units_df`, `ix_price_df`, `ix_units_df` | `asset_id` | modelling dates |
+| `eq_growth_df`, `ix_growth_df`, `bd_zspread_df` | `asset_id` | the modelling date only: each equity's growth rate, each index's growth rate net of its fee, and each bond's z-spread calibrated at t0 |
 | `div_df`, `cpn_df`, `ter_df`, `not_df` | `asset_id` | cash-flow dates |
 | `bank_account` / `company_account` | single row (`loc[0, date]`) | modelling dates |
 | `liab_df` | `liability_id` | liability payment dates |
@@ -415,9 +416,9 @@ Do not introduce PascalCase or camelCase for a new function or method, even to v
 | Liabilities | `Input/Liability_Cashflow.csv` (`cashflow` mode) |
 | Unit-linked policies / fund | `Input/Unit_Linked_Policies.csv`, `Input/Unit_Linked_Fund.csv` (`unit_linked` mode) |
 | Mortality | `Input/mortality.csv` (used in `unit_linked` mode via `Society`) |
-| Output | `Output/Results.csv` (`summary_df`) |
-| Policy history | `Output/UL_Policy_History.csv` (`unit_linked` mode; one row per policy per date while in force, and one for its exit; not committed) |
-| Run report | `Output/Report.html` (single offline page built from the two files above; not committed) |
+| Output | `Output/Results.csv` (`summary_df`). The three files in `Output/` are committed, with the results of a run on the live inputs |
+| Policy history | `Output/UL_Policy_History.csv` (`unit_linked` mode; one row per policy per date while in force, and one for its exit) |
+| Run report | `Output/Report.html` (single offline page built from the two files above) |
 | Notebook inputs | `notebooks/data/notebooks.ini`, `notebooks/data/Input/` (small, fixed input set the notebooks read instead of `Input/`) and `notebooks/data/Output/Results.csv` (a `cashflow` run on it); see `notebooks/README.md` |
 | Logs | `Logs/ALM.log` (`main.py`, `ReportClass.py`), `Logs/EquityClasses.log`, `Logs/BondClass.log`, `Logs/IndexClasses.log` (appended to on every run; only `Logs/.gitkeep` is committed) |
 
@@ -448,7 +449,7 @@ Do not duplicate full methodology here. Refer to:
 
 - `Documentation/Unit_Linked_Methodology.md` / `Documentation/Unit_Linked_Methodology.html` — unit-linked MVP
 - `Documentation/OSEM_Documentation_draft.ipynb` — same content as notebook
-- `notebooks/prototypes/` — maintained topic-specific deep dives and their rendered PDFs (`total_return_index.ipynb` is a draft from before `IndexClasses.py` existed, with no PDF; it is to be rewritten against that code)
+- `notebooks/prototypes/` — maintained topic-specific deep dives and their rendered PDFs
 - `notebooks/examples/` — maintained example-output notebooks and their rendered PDFs
 
 ## Maintenance

@@ -43,6 +43,7 @@ Specific deep dives into topics related to the methodology are available as Jupy
  - Yield-curve calibration/projection [Term structure example]
  - Equity pricing [Equity pricing example]
  - Fixed income pricing [Bond pricing example]
+ - Total return indices [Total return index example]
  - Unit-linked liabilities [Unit-linked example]
  - Trading and rebalancing [Trading example]
  - Summary charts [Summary charts example]
@@ -94,6 +95,7 @@ Send us an email at gregor@osmodelling.com with feedback, comments, ideas on wha
 [Term structure example]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/risk_free_curve_projection.pdf
 [Equity pricing example]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/equity_pricing.pdf
 [Bond pricing example]: https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/bond_pricing.pdf
+[Total return index example]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/total_return_index.pdf
 [Unit-linked example]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/unit_linked.pdf
 [Trading example]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/trading.pdf
 [Summary charts example]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/examples/summary_charts.pdf

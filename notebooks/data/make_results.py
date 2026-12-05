@@ -1,6 +1,7 @@
 """
 Run OSEM on the notebook inputs and save its Results.csv in notebooks/data/Output, for
-summary_charts.ipynb. Run it after changing a file in notebooks/data/Input:
+summary_charts.ipynb and total_return_index.ipynb. Run it after changing a file in
+notebooks/data/Input:
 
     python notebooks/data/make_results.py
 """

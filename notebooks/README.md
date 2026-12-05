@@ -6,7 +6,7 @@ This directory contains maintained notebooks and their rendered PDFs. Keeping ex
 
 | Directory | Purpose |
 | --- | --- |
-| [`prototypes/`](prototypes/) | Topic deep dives for pricing (equities, corporate bonds and, in `government_bond_pricing`, government bonds), curves, unit-linked liabilities, and trading |
+| [`prototypes/`](prototypes/) | Topic deep dives for pricing (equities, corporate bonds and, in `government_bond_pricing`, government bonds), total return indices, curves, unit-linked liabilities, and trading |
 | [`examples/`](examples/) | Notebooks focused on presenting or summarizing model output |
 | [`data/`](data/) | The inputs every notebook reads, and the results of a run on them |
 
@@ -30,14 +30,14 @@ The [`Documentation/`](../Documentation/) directory contains the maintained meth
 | `Parameters.csv` | The live run parameters, with 50 projection years, `cashflow` mode, and the EIOPA paths pointing at the copies below |
 | `Param_no_VA.csv`, `Curves_no_VA.csv` | The EIOPA risk-free curve of September 2026 |
 | `Sector_Spread.csv`, `mortality.csv`, `Unit_Linked_Fund.csv`, `Liability_Cashflow.csv` | Copies of the live files |
-| `Cash_Portfolio.csv` | 100,000 of cash |
+| `Cash_Portfolio.csv` | 77,690 of cash: the 100,000 it held before the model loaded indices, less the 22,310 held in them |
 | `Equity_Portfolio.csv` | Five illustrative shares with dummy ids, 100 units each |
 | `Corporate_Bond_Portfolio.csv` | Five corporate bonds from the live file: AB InBev 2028, BNP Paribas 2029, Sanofi 2030, Orange 2033 and Bouygues 2042, 100 units each, at their live prices, from which the calibration on the curve above recovers each bond's observed z-spread |
 | `Government_Bond_Portfolio.csv` | Four government bonds from the live file: Germany 0% 2032, France 4% 2055, Italy 2.45% 2050 and Slovenia 0.6875% 2081, 100 units each |
-| `Index_Portfolio.csv` | The 15 illustrative total return indices of the live file, 10 units each (22,310 in all). No notebook reads it yet |
+| `Index_Portfolio.csv` | The 15 illustrative total return indices of the live file, 10 units each (22,310 in all) |
 | `Unit_Linked_Policies.csv` | The first ten policies of the live file |
 
-[`data/Output/Results.csv`](data/Output/Results.csv) is the result of a `cashflow` run on these inputs, read by `summary_charts.ipynb`. After changing a file in `data/Input/`, rerun the model on them, then rerun the notebooks and their PDFs:
+[`data/Output/Results.csv`](data/Output/Results.csv) is the result of a `cashflow` run on these inputs, read by `summary_charts.ipynb` and `total_return_index.ipynb`. After changing a file in `data/Input/`, rerun the model on them, then rerun the notebooks and their PDFs:
 
 ```
 python notebooks/data/make_results.py
