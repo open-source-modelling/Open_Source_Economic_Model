@@ -141,7 +141,7 @@ def main() -> None:
     equity_portfolio_file = conf.input_equity_portfolio
     liability_cashflow_file = conf.input_liability_cashflow
     corporate_bond_portfolio_file = conf.input_corporate_bond_portfolio
-    government_bond_portfolio_file = conf.input_government_bond_portfolio  # Empty if ALM.ini names none
+    government_bond_portfolio_file = conf.input_government_bond_portfolio
 
     # Import run parameters
     logger.info("Importing run parameters")
@@ -180,9 +180,8 @@ def main() -> None:
 
     logger.info("Import corporate bonds")
     bonds: List[FixedCouponBond] = list(get_corporate_bonds(corporate_bond_portfolio_file))
-    if government_bond_portfolio_file:
-        logger.info("Import government bonds")
-        bonds += get_government_bonds(government_bond_portfolio_file)
+    logger.info("Import government bonds")
+    bonds += get_government_bonds(government_bond_portfolio_file)
     # Both bond types share the bond DataFrames, so this raises if an asset id is used twice
     bond_input = bonds_by_asset_id(bonds)
 

@@ -112,23 +112,6 @@ def test_bonds_are_split_into_corporate_and_government(cashflow_results: pd.Data
     assert data["corporate_bond"] == [300.0, 270.0, 0.0]
 
 
-def test_results_saved_before_government_bonds_still_build_a_report(cashflow_results: pd.DataFrame)-> None:
-    # Older Results.csv files have no government or corporate bond column; they held only corporate bonds
-    older = cashflow_results.drop(columns=["Government bond market value", "Corporate bond market value"])
-    data = build_report_data(older, pd.DataFrame())
-    assert data["government_bond"] == [0.0, 0.0, 0.0]
-    assert data["corporate_bond"] == [500.0, 570.0, 70.0]
-    assert all(check["passed"] for check in data["checks"])
-
-
-def test_results_saved_before_the_corporate_bond_column_still_build_a_report(cashflow_results: pd.DataFrame)-> None:
-    # Results.csv files saved between the two columns have only the government bond column
-    older = cashflow_results.drop(columns="Corporate bond market value")
-    data = build_report_data(older, pd.DataFrame())
-    assert data["corporate_bond"] == [300.0, 270.0, 0.0]
-    assert all(check["passed"] for check in data["checks"])
-
-
 def test_price_change_adds_back_bond_redemption(cashflow_results: pd.DataFrame)-> None:
     data = build_report_data(cashflow_results, pd.DataFrame())
     price_change = next(flow for flow in data["flows"] if flow["label"] == "Price change")

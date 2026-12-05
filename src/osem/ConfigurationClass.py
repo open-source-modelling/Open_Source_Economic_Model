@@ -13,6 +13,7 @@ class Configuration:
     input_equity_portfolio: str
     input_corporate_bond_portfolio: str
     input_government_bond_portfolio: str
+    input_index_portfolio: str
     input_param_no_VA: str
     input_spread: str
     input_parameters: str
@@ -35,7 +36,8 @@ class Configuration:
         self.input_cash_portfolio: str = ""
         self.input_equity_portfolio: str = ""
         self.input_corporate_bond_portfolio: str = ""
-        self.input_government_bond_portfolio: str = ""  # Stays empty if ALM.ini names no government bond file
+        self.input_government_bond_portfolio: str = ""
+        self.input_index_portfolio: str = ""
         self.input_param_no_VA: str = ""
         self.input_spread: str = ""
         self.input_parameters: str = ""

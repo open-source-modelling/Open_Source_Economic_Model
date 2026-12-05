@@ -14,8 +14,6 @@ POLICY_HISTORY_FILE = "UL_Policy_History.csv"
 REPORT_FILE = "Report.html"
 TEMPLATE_FILE = "report_template.html"
 CHART_LIBRARY_FILE = "chart.umd.js"
-GOVERNMENT_BOND_COLUMN = "Government bond market value"
-CORPORATE_BOND_COLUMN = "Corporate bond market value"
 
 # Largest error allowed in a reconciliation, relative to the size of the balance being checked.
 # Float64 noise over a 50 year run stays around 1e-13.
@@ -58,48 +56,6 @@ def _total_assets(results: pd.DataFrame) -> pd.Series:
         Total assets per date
     """
     return results["End cash"] + results["End market value"]
-
-
-def _government_bond_value(results: pd.DataFrame) -> pd.Series:
-    """
-    Get the market value of the government bonds at the end of each period. They are part of Bond
-    market value. A Results.csv saved before government bonds were added has no such column and
-    held no government bonds, so its value is zero.
-
-    Parameters
-    ----------
-    results: pd.DataFrame
-        The contents of Results.csv
-
-    Returns
-    -------
-    pd.Series
-        Government bond market value per date
-    """
-    if GOVERNMENT_BOND_COLUMN in results.columns:
-        return results[GOVERNMENT_BOND_COLUMN]
-    return pd.Series(0.0, index=results.index)
-
-
-def _corporate_bond_value(results: pd.DataFrame) -> pd.Series:
-    """
-    Get the market value of the corporate bonds at the end of each period. They are part of Bond
-    market value. A Results.csv saved before this column was added held only corporate and
-    government bonds, so its value is bond market value less government bonds.
-
-    Parameters
-    ----------
-    results: pd.DataFrame
-        The contents of Results.csv
-
-    Returns
-    -------
-    pd.Series
-        Corporate bond market value per date
-    """
-    if CORPORATE_BOND_COLUMN in results.columns:
-        return results[CORPORATE_BOND_COLUMN]
-    return results["Bond market value"] - _government_bond_value(results)
 
 
 def _price_change(results: pd.DataFrame) -> pd.Series:
@@ -303,8 +259,8 @@ def reconcile_results(results: pd.DataFrame, history: pd.DataFrame) -> List[Dict
     unit_linked = _is_unit_linked(results)
     total = _total_assets(results)
     closing = total.iloc[1:]
-    government = _government_bond_value(results)
-    corporate = _corporate_bond_value(results)
+    government = results["Government bond market value"]
+    corporate = results["Corporate bond market value"]
 
     flows = sum(flow.iloc[1:] for flow in _asset_flows(results, unit_linked).values())
     checks = [
@@ -389,8 +345,8 @@ def build_report_data(results: pd.DataFrame, history: pd.DataFrame) -> Dict[str,
         "largest_payment_index": int(np.argmin(np.asarray(payouts, dtype=np.float64))) if paid_positions else last_index,
         "last_payment_index": paid_positions[-1] if paid_positions else last_index,
         "equity": _values(results["Equity market value"]),
-        "corporate_bond": _values(_corporate_bond_value(results)),
-        "government_bond": _values(_government_bond_value(results)),
+        "corporate_bond": _values(results["Corporate bond market value"]),
+        "government_bond": _values(results["Government bond market value"]),
         "cash": _values(results["End cash"]),
         "total": _values(total),
         "cash_before_trade": _values(results["Cash before trade"]),

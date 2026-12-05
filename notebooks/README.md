@@ -34,6 +34,7 @@ The [`Documentation/`](../Documentation/) directory contains the maintained meth
 | `Equity_Portfolio.csv` | Five illustrative shares with dummy ids, 100 units each |
 | `Corporate_Bond_Portfolio.csv` | Five corporate bonds from the live file: AB InBev 2028, BNP Paribas 2029, Sanofi 2030, Orange 2033 and Bouygues 2042, 100 units each, at their live prices, from which the calibration on the curve above recovers each bond's observed z-spread |
 | `Government_Bond_Portfolio.csv` | Four government bonds from the live file: Germany 0% 2032, France 4% 2055, Italy 2.45% 2050 and Slovenia 0.6875% 2081, 100 units each |
+| `Index_Portfolio.csv` | The 15 illustrative total return indices of the live file, 10 units each (22,310 in all). No notebook reads it yet |
 | `Unit_Linked_Policies.csv` | The first ten policies of the live file |
 
 [`data/Output/Results.csv`](data/Output/Results.csv) is the result of a `cashflow` run on these inputs, read by `summary_charts.ipynb`. After changing a file in `data/Input/`, rerun the model on them, then rerun the notebooks and their PDFs:

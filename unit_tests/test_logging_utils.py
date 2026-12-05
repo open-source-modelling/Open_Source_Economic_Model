@@ -5,6 +5,7 @@ import pytest
 
 import osem.BondClasses
 import osem.EquityClasses
+import osem.IndexClasses
 import osem.ReportClass
 from osem.logging_utils import LOG_FOLDER, PACKAGE_LOGGER, get_file_logger, set_log_level
 from pathlib import Path
@@ -65,7 +66,7 @@ def test_logger_outside_the_osem_package_is_rejected(tmp_path: Path, monkeypatch
 
 
 def test_set_log_level_applies_to_every_module_logger(fresh_logger_name: str)->None:
-    module_loggers = [osem.BondClasses.logger, osem.EquityClasses.logger, osem.ReportClass.logger]
+    module_loggers = [osem.BondClasses.logger, osem.EquityClasses.logger, osem.IndexClasses.logger, osem.ReportClass.logger]
 
     set_log_level(logging.WARNING)
 

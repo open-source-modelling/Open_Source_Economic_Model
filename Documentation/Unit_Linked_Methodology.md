@@ -25,7 +25,7 @@ Visual guide: [`Unit_Linked_Methodology.html`](Unit_Linked_Methodology.html)
 | `cashflow` | `Liability_Cashflow.csv` | Static pre-uploaded outflows (existing POC) |
 | `unit_linked` | `Unit_Linked_Policies.csv`, `Unit_Linked_Fund.csv`, `mortality.csv` | Dynamic per-period cash flows from policy state |
 
-Default: `cashflow` (unchanged existing runs).
+The mode is set by the `liability_mode` row of `Parameters.csv`, which every run needs.
 
 ## Dual cash accounts
 

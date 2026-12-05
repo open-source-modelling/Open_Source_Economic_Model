@@ -1,0 +1,16 @@
+Asset_ID,Asset_Type,NACE,Index_Name,Units,Market_Price,Total_Return_Rate,Index_Fee
+XXIX00000011,Total_Return_Index,C,Illustrative euro manufacturing TR,1818.18,220.00,0.065,0.003
+XXIX00000029,Total_Return_Index,K,Illustrative euro financials TR,2758.62,145.00,0.06,0.0025
+XXIX00000037,Total_Return_Index,J,Illustrative euro technology TR,975.61,410.00,0.08,0.0035
+XXIX00000045,Total_Return_Index,D,Illustrative euro utilities TR,2222.22,180.00,0.045,0.003
+XXIX00000052,Total_Return_Index,Q,Illustrative euro health care TR,1538.46,260.00,0.055,0.004
+XXIX00000060,Total_Return_Index,G,Illustrative euro retail TR,3030.3,132.00,0.05,0.0035
+XXIX00000078,Total_Return_Index,H,Illustrative euro transport TR,4081.63,98.00,0.05,0.004
+XXIX00000086,Total_Return_Index,B,Illustrative euro energy and mining TR,3478.26,115.00,0.055,0.0045
+XXIX00000094,Total_Return_Index,F,Illustrative euro construction TR,4597.7,87.00,0.05,0.005
+XXIX00000102,Total_Return_Index,L,Illustrative euro real estate TR,6250.0,64.00,0.04,0.006
+XXIX00000110,Total_Return_Index,M,Illustrative euro professional services TR,2285.71,175.00,0.06,0.005
+XXIX00000128,Total_Return_Index,I,Illustrative euro hospitality TR,5555.56,72.00,0.055,0.0055
+XXIX00000136,Total_Return_Index,N,Illustrative euro business services TR,3333.33,120.00,0.055,0.005
+XXIX00000144,Total_Return_Index,A,Illustrative euro agriculture TR,6896.55,58.00,0.045,0.006
+XXIX00000151,Total_Return_Index,E,Illustrative euro water and waste TR,4210.53,95.00,0.045,0.0055

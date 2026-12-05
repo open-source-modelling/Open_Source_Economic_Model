@@ -6,7 +6,15 @@ import pytest
 
 from osem.BondClasses import CorpBond, GovBond
 from osem.FrequencyClass import Frequency
-from osem.ImportData import get_cash, get_configuration, get_corporate_bonds, get_equity_share, get_government_bonds
+from osem.ImportData import (
+    get_cash,
+    get_configuration,
+    get_corporate_bonds,
+    get_equity_share,
+    get_government_bonds,
+    get_total_return_indices,
+)
+from osem.IndexClasses import TotalReturnIndex, indices_by_asset_id
 from pathlib import Path
 
 CORP_HEADER = (
@@ -19,14 +27,18 @@ GOV_HEADER = (
 )
 CORP_ROW = "XS0000001234,{asset_type},A1.4.5,3/12/2021,12/12/2026,100,0.03,0,0,0.01,0,1,0.4,0.03,100,94\n"
 GOV_ROW = "5004,{asset_type},Italy,01/09/2020,01/09/2030,100,0.0075,0,2,120,83.78\n"
+INDEX_HEADER = "Asset_ID,Asset_Type,NACE,Index_Name,Units,Market_Price,Total_Return_Rate,Index_Fee\n"
+INDEX_ROW = "XXIX00000011,{asset_type},C,Illustrative euro manufacturing TR,10,220,0.065,0.003\n"
 
-# Every [INPUT] key that get_configuration requires, without government_bonds
+# Every [INPUT] key; get_configuration requires each of them
 INPUT_SECTION = (
     "[BASE]\nbase_folder = base\n"
-    "[INPUT]\nfile_path = Input\ncorporate_bonds = Corporate_Bond_Portfolio.csv\ncash = Cash_Portfolio.csv\n"
+    "[INPUT]\nfile_path = Input\ncorporate_bonds = Corporate_Bond_Portfolio.csv\n"
+    "government_bonds = Government_Bond_Portfolio.csv\nindices = Index_Portfolio.csv\ncash = Cash_Portfolio.csv\n"
     "equities = Equity_Portfolio.csv\nparam_no_VA = Param_no_VA.csv\n"
     "sector_spread = Sector_Spread.csv\nparameters = Parameters.csv\nliability = Liability_Cashflow.csv\n"
-    "mortality = mortality.csv\noutput_path = Output\n"
+    "mortality = mortality.csv\nunit_linked_policies = Unit_Linked_Policies.csv\n"
+    "unit_linked_fund = Unit_Linked_Fund.csv\noutput_path = Output\n"
 )
 
 
@@ -49,57 +61,13 @@ def test_get_configuration_falls_back_to_op_sys_getcwd(tmp_path: Path) -> None:
     assert configuration.base_folder == "C:/fake/cwd"
 
 
-def test_get_configuration_ignores_the_old_logging_file_name(tmp_path: Path) -> None:
-    # ALM.ini used to set [LOGGING] file_name, which was never used; an old file must still load
-    ini_file = tmp_path / "ALM.ini"
-    ini_file.write_text(INPUT_SECTION + "[LOGGING]\nlevel = WARNING\nfile_name = ALM.log\n")
-
-    configuration = get_configuration(str(ini_file), os)
-
-    assert configuration.logging_level == "WARNING"
-    assert not hasattr(configuration, "logging_file_name")
-
-
-def test_get_configuration_ignores_the_old_curves_file(tmp_path: Path) -> None:
-    # ALM.ini used to name the curve file in [INPUT], which was never read (the run takes it from
-    # Parameters.csv); an old file must still load
-    ini_file = tmp_path / "ALM.ini"
-    ini_file.write_text(INPUT_SECTION + "curves = Curves_no VA.csv\n")
-
-    configuration = get_configuration(str(ini_file), os)
-
-    assert configuration.input_cash_portfolio == os.path.join("base", "Input", "Cash_Portfolio.csv")
-    assert not hasattr(configuration, "input_curves")
-
-
 def test_get_configuration_reads_the_government_bond_file(tmp_path: Path) -> None:
-    ini_file = tmp_path / "ALM.ini"
-    ini_file.write_text(INPUT_SECTION + "government_bonds = Government_Bond_Portfolio.csv\n")
-
-    configuration = get_configuration(str(ini_file), os)
-
-    assert configuration.input_government_bond_portfolio == os.path.join("base", "Input", "Government_Bond_Portfolio.csv")
-
-
-def test_get_configuration_without_government_bond_file_leaves_it_empty(tmp_path: Path) -> None:
-    # An ALM.ini written before government bonds were added must still load
     ini_file = tmp_path / "ALM.ini"
     ini_file.write_text(INPUT_SECTION)
 
     configuration = get_configuration(str(ini_file), os)
 
-    assert configuration.input_government_bond_portfolio == ""
-    assert configuration.input_corporate_bond_portfolio == os.path.join("base", "Input", "Corporate_Bond_Portfolio.csv")
-
-
-def test_get_configuration_reads_the_old_bonds_key_as_the_corporate_bond_file(tmp_path: Path) -> None:
-    # An ALM.ini written before government bonds were added names the corporate file "bonds"
-    ini_file = tmp_path / "ALM.ini"
-    ini_file.write_text(INPUT_SECTION.replace("corporate_bonds = Corporate_Bond_Portfolio.csv", "bonds = Bond_Portfolio.csv"))
-
-    configuration = get_configuration(str(ini_file), os)
-
-    assert configuration.input_corporate_bond_portfolio == os.path.join("base", "Input", "Bond_Portfolio.csv")
+    assert configuration.input_government_bond_portfolio == os.path.join("base", "Input", "Government_Bond_Portfolio.csv")
 
 
 def test_get_corporate_bonds(tmp_path: Path) -> None:
@@ -182,3 +150,50 @@ def test_get_cash_reads_the_asset_id_as_text(tmp_path: Path)-> None:
 
     assert cash.asset_id == "XXCA00000014"
     assert cash.bank_account == 100000
+
+
+def test_get_configuration_reads_the_index_file(tmp_path: Path) -> None:
+    ini_file = tmp_path / "ALM.ini"
+    ini_file.write_text(INPUT_SECTION)
+
+    configuration = get_configuration(str(ini_file), os)
+
+    assert configuration.input_index_portfolio == os.path.join("base", "Input", "Index_Portfolio.csv")
+
+
+def test_get_total_return_indices(tmp_path: Path) -> None:
+    index_file = tmp_path / "Index_Portfolio.csv"
+    # Spaces around the id, which is read as text and stripped
+    index_file.write_text(INDEX_HEADER + INDEX_ROW.format(asset_type="Total_Return_Index").replace("XXIX00000011", " XXIX00000011 "))
+
+    indices = list(get_total_return_indices(str(index_file)))
+
+    assert len(indices) == 1
+    index = indices[0]
+    assert isinstance(index, TotalReturnIndex)
+    assert index.asset_id == "XXIX00000011"
+    assert index.nace == "C"
+    assert index.units == 10.0
+    assert index.market_price == 220.0
+    assert index.total_return_rate == 0.065
+    assert index.index_fee == 0.003
+
+
+def test_get_total_return_indices_rejects_an_equity_row(tmp_path: Path) -> None:
+    index_file = tmp_path / "Index_Portfolio.csv"
+    index_file.write_text(INDEX_HEADER + INDEX_ROW.format(asset_type="Equity_Share"))
+
+    with pytest.raises(ValueError, match="Asset XXIX00000011 .* has Asset_Type Equity_Share"):
+        list(get_total_return_indices(str(index_file)))
+
+
+def test_fixture_index_file_holds_the_15_dummy_indices() -> None:
+    conf = get_configuration(os.path.join(os.getcwd(), "unit_tests", "fixed_settings", "ALM.ini"), os)
+
+    indices = indices_by_asset_id(get_total_return_indices(conf.input_index_portfolio))
+
+    assert len(indices) == 15
+    assert all(asset_id.startswith("XXIX") for asset_id in indices)
+    assert all(index.units == 10.0 for index in indices.values())
+    # Different fees, so a run on the fixture uses each index's own fee
+    assert len({index.index_fee for index in indices.values()}) > 1

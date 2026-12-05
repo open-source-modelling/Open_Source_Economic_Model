@@ -10,6 +10,7 @@ from osem.BondClasses import CorpBond, GovBond
 from osem.FrequencyClass import Frequency
 from osem.SettingsClasses import Settings
 from osem.EquityClasses import EquityShare
+from osem.IndexClasses import TotalReturnIndex
 from osem.LiabilityClasses import Liability
 from osem.ConfigurationClass import Configuration
 from osem.UnitLinkedClasses import UnitLinkedPolicy, UnitLinkedFund
@@ -54,8 +55,6 @@ def get_configuration(ini_file: str, op_sys: Any = os, config_parser: Optional[c
         configuration.trace_enabled = False
 
     if "LOGGING" in config_parser:
-        # An older ALM.ini may still set file_name here; it is ignored, as the log file names
-        # are set in code (see logging_utils.py)
         configuration.logging_level = config_parser["LOGGING"]["level"]
 
     if "INTERMEDIATE" in config_parser:
@@ -76,17 +75,10 @@ def get_configuration(ini_file: str, op_sys: Any = os, config_parser: Optional[c
         inp = config_parser["INPUT"]
         input_path = op_sys.path.join(configuration.base_folder, inp["file_path"])
         configuration.input_path = input_path
-        # An ALM.ini written before government bonds were added names the corporate file "bonds"
-        corporate_bonds_key = "corporate_bonds" if "corporate_bonds" in inp else "bonds"
-        configuration.input_corporate_bond_portfolio = op_sys.path.join(input_path, inp[corporate_bonds_key])
-        # Optional, so that an ALM.ini written before government bonds were added still runs
-        if "government_bonds" in inp:
-            configuration.input_government_bond_portfolio = op_sys.path.join(
-                input_path, inp["government_bonds"]
-            )
+        configuration.input_corporate_bond_portfolio = op_sys.path.join(input_path, inp["corporate_bonds"])
+        configuration.input_government_bond_portfolio = op_sys.path.join(input_path, inp["government_bonds"])
+        configuration.input_index_portfolio = op_sys.path.join(input_path, inp["indices"])
         configuration.input_cash_portfolio = op_sys.path.join(input_path, inp["cash"])
-        # An older ALM.ini may still name a curves file here; it is ignored, as the run reads
-        # the curve file named by EIOPA_curves_file in Parameters.csv
         configuration.input_equity_portfolio = op_sys.path.join(input_path, inp["equities"])
         configuration.input_param_no_VA = op_sys.path.join(input_path, inp["param_no_VA"])
         configuration.input_spread = op_sys.path.join(input_path, inp["sector_spread"])
@@ -94,14 +86,8 @@ def get_configuration(ini_file: str, op_sys: Any = os, config_parser: Optional[c
         configuration.input_liability_cashflow = op_sys.path.join(input_path,
                                                                   inp["liability"])
         configuration.input_mortality = op_sys.path.join(input_path, inp["mortality"])
-        if "unit_linked_policies" in inp:
-            configuration.input_unit_linked_policies = op_sys.path.join(
-                input_path, inp["unit_linked_policies"]
-            )
-        if "unit_linked_fund" in inp:
-            configuration.input_unit_linked_fund = op_sys.path.join(
-                input_path, inp["unit_linked_fund"]
-            )
+        configuration.input_unit_linked_policies = op_sys.path.join(input_path, inp["unit_linked_policies"])
+        configuration.input_unit_linked_fund = op_sys.path.join(input_path, inp["unit_linked_fund"])
 
         output_path = op_sys.path.join(configuration.base_folder, inp["output_path"])
         configuration.output_path = output_path
@@ -257,6 +243,40 @@ def get_government_bonds(filename: str) -> Iterator[GovBond]:
             yield gov_bond
 
 
+def get_total_return_indices(filename: str) -> Iterator[TotalReturnIndex]:
+    """
+    Load the total return index input file into a TotalReturnIndex generator. Asset_ID is read as
+    text, like every asset id. Index_Name is there for the reader and is not read.
+
+    Parameters
+    ----------
+    filename: string
+        Relative path to the total return index input file
+
+    Returns
+    -------
+    generator
+        Generator yielding one TotalReturnIndex instance per CSV row
+
+    Raises
+    ------
+    ValueError
+        If a row's Asset_Type is not Total_Return_Index
+    """
+
+    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
+        reader = csv.DictReader(csv_file)
+        for row in reader:
+            check_asset_type(row, "Total_Return_Index", filename)
+            total_return_index = TotalReturnIndex(asset_id=row["Asset_ID"].strip(),
+                                                  nace=row["NACE"].strip(),
+                                                  units=float(row["Units"]),
+                                                  market_price=float(row["Market_Price"]),
+                                                  total_return_rate=float(row["Total_Return_Rate"]),
+                                                  index_fee=float(row["Index_Fee"]))
+            yield total_return_index
+
+
 def get_equity_share(filename: str) -> Iterator[EquityShare]:
     """
     Load an equity input file into an EquityShare class generator. Asset_ID is read as text, like
@@ -367,8 +387,6 @@ def get_settings(filename: str) -> Settings:
         for row in reader:
             read_dict[row["Parameter"]] = row["Value"]
 
-        # Rows not read below are ignored, so an older Parameters.csv that still has run_type or
-        # compounding rows loads; neither was used, and both have been removed
         setting = Settings(EIOPA_param_file=read_dict["EIOPA_param_file"],
                            EIOPA_curves_file=read_dict["EIOPA_curves_file"],
                            country=read_dict["country"],
@@ -376,8 +394,8 @@ def get_settings(filename: str) -> Settings:
                            precision=float(read_dict["Precision"]),
                            tau=float(read_dict["Tau"]),
                            modelling_date=datetime.strptime(read_dict["Modelling_Date"], '%d/%m/%Y').date(),
-                           liability_mode=read_dict.get("liability_mode", "cashflow").strip(),
-                           random_seed=int(read_dict.get("random_seed", "42")))
+                           liability_mode=read_dict["liability_mode"].strip(),
+                           random_seed=int(read_dict["random_seed"]))
 
         return setting
 
