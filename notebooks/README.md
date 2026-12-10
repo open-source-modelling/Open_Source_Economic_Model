@@ -30,8 +30,8 @@ The [`Documentation/`](../Documentation/) directory contains the maintained meth
 | `Parameters.csv` | The live run parameters, with 50 projection years, `cashflow` mode, and the EIOPA paths pointing at the copies below |
 | `Param_no_VA.csv`, `Curves_no_VA.csv` | The EIOPA risk-free curve of September 2026 |
 | `Sector_Spread.csv`, `mortality.csv`, `Unit_Linked_Fund.csv`, `Liability_Cashflow.csv` | Copies of the live files |
-| `Cash_Portfolio.csv` | 77,690 of cash: the 100,000 it held before the model loaded indices, less the 22,310 held in them |
-| `Equity_Portfolio.csv` | Five illustrative shares with dummy ids, 100 units each |
+| `Cash_Portfolio.csv` | 47,690 of cash: the 100,000 it held before the model loaded indices, less the 22,310 held in them and the 30,000 of the last three shares |
+| `Equity_Portfolio.csv` | Eight illustrative shares with dummy ids, 100 units each, in six sectors. The last three (Financials, Health Care and Technology, at 100 each) mirror rows of the live file |
 | `Corporate_Bond_Portfolio.csv` | Five corporate bonds from the live file: AB InBev 2028, BNP Paribas 2029, Sanofi 2030, Orange 2033 and Bouygues 2042, 100 units each, at their live prices, from which the calibration on the curve above recovers each bond's observed z-spread |
 | `Government_Bond_Portfolio.csv` | Four government bonds from the live file: Germany 0% 2032, France 4% 2055, Italy 2.45% 2050 and Slovenia 0.6875% 2081, 100 units each |
 | `Index_Portfolio.csv` | The 15 illustrative total return indices of the live file, 10 units each (22,310 in all) |

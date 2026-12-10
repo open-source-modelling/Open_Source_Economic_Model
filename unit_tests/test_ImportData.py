@@ -249,4 +249,5 @@ def test_fixture_files_give_every_asset_a_sector() -> None:
     # The loaders already reject a missing or unknown sector; this checks the committed files load
     assert all(isinstance(asset.sector, Sector) for asset in equities + corporate_bonds + indices)
     assert all(bond.sector is Sector.GOVERNMENT for bond in government_bonds)
-    assert {share.sector for share in equities} == {Sector.BASIC_MATERIALS, Sector.CONSUMER_GOODS, Sector.ENERGY}
+    assert {share.sector for share in equities} == {Sector.BASIC_MATERIALS, Sector.CONSUMER_GOODS, Sector.ENERGY,
+                                                     Sector.FINANCIALS, Sector.HEALTH_CARE, Sector.TECHNOLOGY}
