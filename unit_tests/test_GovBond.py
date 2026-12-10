@@ -10,6 +10,7 @@ import numpy.typing as npt
 
 from osem.BondClasses import BondPortfolio, CorpBond, FixedCouponBond, GovBond, bonds_by_asset_id
 from osem.FrequencyClass import Frequency
+from osem.SectorClass import Sector
 from osem.MainLoop import create_cashflow_dataframe, find_terminated_positions
 
 FloatArray = npt.NDArray[np.float64]
@@ -35,6 +36,7 @@ def gov_bond() -> GovBond:
     return GovBond(
         asset_id="5001",
         issuer_country="Slovenia",
+        sector=Sector.GOVERNMENT,
         issue_date=date(2020, 6, 30),
         maturity_date=date(2030, 6, 30),
         coupon_rate=0.01,
@@ -52,6 +54,7 @@ def corp_bond() -> CorpBond:
     return CorpBond(
         asset_id="XS0000001234",
         nace="A1.4.5",
+        sector=Sector.CONSUMER_GOODS,
         issuer="Test Issuer",
         issue_date=date(2020, 4, 28),
         maturity_date=date(2030, 4, 28),
@@ -96,6 +99,7 @@ def test_construct(gov_bond: GovBond):
     assert isinstance(gov_bond, FixedCouponBond)
     assert gov_bond.asset_id == "5001"
     assert gov_bond.issuer_country == "Slovenia"
+    assert gov_bond.sector == Sector.GOVERNMENT
     assert gov_bond.issue_date == date(2020, 6, 30)
     assert gov_bond.maturity_date == date(2030, 6, 30)
     assert gov_bond.coupon_rate == 0.01
@@ -129,6 +133,23 @@ def test_is_frozen(gov_bond: GovBond):
 def test_shared_bond_checks_apply(gov_bond: GovBond, changes: dict, message: str):
     with pytest.raises(ValueError, match=message):
         replace(gov_bond, **changes)
+
+
+@pytest.mark.parametrize(
+    "sector, message",
+    [
+        (Sector.FINANCIALS, "Sector of government bond 5001 must be Government, not Financials"),
+        ("Government", "Sector of asset 5001 must be a Sector"),  # The text, not the Sector member
+    ],
+)
+def test_rejects_a_sector_other_than_government(gov_bond: GovBond, sector: object, message: str):
+    with pytest.raises(ValueError, match=message):
+        replace(gov_bond, sector=sector)
+
+
+def test_corporate_bond_cannot_be_in_the_government_sector(corp_bond: CorpBond):
+    with pytest.raises(ValueError, match="Sector of asset XS0000001234 is Government"):
+        replace(corp_bond, sector=Sector.GOVERNMENT)
 
 
 @pytest.mark.parametrize("issuer_country", ["", "   "])

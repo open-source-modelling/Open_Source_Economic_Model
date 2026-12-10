@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from osem.CurvesClass import Curves
 from osem.FrequencyClass import Frequency
+from osem.SectorClass import Sector, check_sector
 from osem.SettingsClasses import Settings
 from osem.logging_utils import get_file_logger
 from dateutil.relativedelta import relativedelta
@@ -22,6 +23,7 @@ class FixedCouponBond:
     attributes the methods read.
     """
     asset_id: str  # The ISIN for a real bond; any unique text for an illustrative one
+    sector: Sector  # Sector.GOVERNMENT for a government bond, another sector for a corporate bond
     issue_date: date
     maturity_date: date
     coupon_rate: float  # Rate paid on each coupon date (per payment, not annualised); see coupon_amount
@@ -336,10 +338,12 @@ class CorpBond(FixedCouponBond):
     """
     A corporate bond position. The country, sector and stress spreads, recovery rate and default
     probability are read from the input file but not used in pricing yet: like a GovBond, it is
-    priced on the risk free curve plus the z-spread calibrated to its market price.
+    priced on the risk free curve plus the z-spread calibrated to its market price. Its sector is
+    the issuer's economic sector, such as Sector.FINANCIALS for a bank, and never Government.
     """
     asset_id: str
     nace: str
+    sector: Sector
     issuer: Optional[str]
     issue_date: date
     maturity_date: date
@@ -370,10 +374,11 @@ class CorpBond(FixedCouponBond):
         Raises
         ------
         ValueError
-            If any of the checks in FixedCouponBond._validate_bond_terms fails, or recovery_rate
-            or default_probability is outside [0, 1]
+            If any of the checks in FixedCouponBond._validate_bond_terms fails, sector is not a
+            Sector or is Government, or recovery_rate or default_probability is outside [0, 1]
         """
         self._validate_bond_terms()
+        check_sector(self.sector, self.asset_id, government=False)
         if self.recovery_rate < 0:
             raise ValueError("Recovery rate cannot be negative")
         if self.recovery_rate > 1:
@@ -392,9 +397,13 @@ class GovBond(FixedCouponBond):
     calibrated to its market price, so it has no sector spread, recovery rate or default
     probability. A CorpBond is priced the same way: it holds those fields, but its pricing does not
     use them yet. The bond is assumed to be in the currency of the run's risk free curve.
+
+    Its sector is always Sector.GOVERNMENT. Supranational and agency bonds are held as GovBond
+    too, for now.
     """
     asset_id: str
     issuer_country: str
+    sector: Sector
     issue_date: date
     maturity_date: date
     coupon_rate: float  # Rate paid on each coupon date (per payment, not annualised); see coupon_amount
@@ -419,10 +428,11 @@ class GovBond(FixedCouponBond):
         Raises
         ------
         ValueError
-            If any of the checks in FixedCouponBond._validate_bond_terms fails, or issuer_country
-            is empty
+            If any of the checks in FixedCouponBond._validate_bond_terms fails, issuer_country
+            is empty, or sector is not Sector.GOVERNMENT
         """
         self._validate_bond_terms()
+        check_sector(self.sector, self.asset_id, government=True)
         if not self.issuer_country.strip():
             raise ValueError("Issuer country cannot be empty")
 

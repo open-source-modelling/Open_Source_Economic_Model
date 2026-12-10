@@ -7,6 +7,7 @@ from dateutil.relativedelta import relativedelta
 from typing import List, Optional, Dict, Tuple, Iterator, cast
 from osem.CurvesClass import Curves
 from osem.FrequencyClass import Frequency
+from osem.SectorClass import Sector, check_sector
 from osem.logging_utils import get_file_logger
 
 logger = get_file_logger(__name__, "EquityClasses.log")
@@ -15,6 +16,7 @@ logger = get_file_logger(__name__, "EquityClasses.log")
 class EquityShare:
     asset_id: str  # Any unique text, such as the share's ISIN
     nace: str
+    sector: Sector  # Economic sector, such as Sector.FINANCIALS; never Sector.GOVERNMENT
     issuer: Optional[str]
     issue_date: date
     dividend_yield: float  # Yield paid on each dividend date (per payment, not annualised); see dividend_amount
@@ -28,7 +30,8 @@ class EquityShare:
 
     def __post_init__(self) -> None:
         """
-        Check that the share has an asset id and uses one of the supported payment frequencies.
+        Check that the share has an asset id and a sector, and uses one of the supported payment
+        frequencies.
 
         Parameters
         ----------
@@ -41,8 +44,8 @@ class EquityShare:
         Raises
         ------
         ValueError
-            If asset_id is not a non-empty string, or frequency is not monthly, quarterly,
-            triannual, biannual or annual
+            If asset_id is not a non-empty string, sector is not a Sector or is Government, or
+            frequency is not monthly, quarterly, triannual, biannual or annual
         """
 
         # Cast to object so the type check below is not dismissed as redundant: callers written
@@ -50,6 +53,7 @@ class EquityShare:
         asset_id = cast(object, self.asset_id)
         if not isinstance(asset_id, str) or not asset_id.strip():
             raise ValueError(f"Asset ID must be a non-empty string, such as the share's ISIN, not {asset_id!r}")
+        check_sector(self.sector, self.asset_id, government=False)
         if self.frequency not in [Frequency.MONTHLY, Frequency.QUARTERLY, Frequency.TRIANNUAL, Frequency.BIANNUAL, Frequency.ANNUAL]:
             raise ValueError("Frequency must be either Monthly, Quarterly, Triannual, Biannual or Annual")
         logger.info("Equity class initiated")

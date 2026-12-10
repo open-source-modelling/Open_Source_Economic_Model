@@ -5,6 +5,7 @@ from typing import Any, Dict
 import pytest
 
 from osem.IndexClasses import TotalReturnIndex, indices_by_asset_id
+from osem.SectorClass import Sector
 
 
 @pytest.fixture
@@ -13,6 +14,7 @@ def financials() -> TotalReturnIndex:
     return TotalReturnIndex(
         asset_id="XXIX00000029",
         nace="K",
+        sector=Sector.FINANCIALS,
         units=10.0,
         market_price=145.0,
         total_return_rate=0.06,
@@ -23,6 +25,7 @@ def financials() -> TotalReturnIndex:
 def test_keeps_its_inputs(financials: TotalReturnIndex) -> None:
     assert financials.asset_id == "XXIX00000029"
     assert financials.nace == "K"
+    assert financials.sector == Sector.FINANCIALS
     assert financials.units == 10.0
     assert financials.market_price == 145.0
     assert financials.total_return_rate == 0.06
@@ -42,6 +45,8 @@ def test_is_frozen(financials: TotalReturnIndex) -> None:
         ({"asset_id": 11}, "Asset ID must be a non-empty string"),  # An id read as a number
         ({"nace": ""}, "NACE sector code of index XXIX00000029 must be a non-empty string"),
         ({"nace": "  "}, "NACE sector code of index XXIX00000029 must be a non-empty string"),
+        ({"sector": "Financials"}, "Sector of asset XXIX00000029 must be a Sector"),  # The text, not the Sector member
+        ({"sector": Sector.GOVERNMENT}, "Sector of asset XXIX00000029 is Government"),
         ({"units": 0.0}, "Units of index XXIX00000029 must be greater than 0"),
         ({"units": -5.0}, "Units of index XXIX00000029 must be greater than 0"),
         ({"units": float("nan")}, "Units of index XXIX00000029 must be greater than 0"),
@@ -82,7 +87,7 @@ def test_net_growth_rate_is_negative_when_the_fee_exceeds_the_return(financials:
 
 
 def test_indices_by_asset_id_keys_each_index_by_its_id(financials: TotalReturnIndex) -> None:
-    utilities = replace(financials, asset_id="XXIX00000045", nace="D")
+    utilities = replace(financials, asset_id="XXIX00000045", nace="D", sector=Sector.UTILITIES)
 
     by_id = indices_by_asset_id([financials, utilities])
 

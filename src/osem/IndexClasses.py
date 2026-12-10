@@ -2,6 +2,7 @@ import pandas as pd
 from dataclasses import dataclass
 from datetime import date
 from typing import Dict, Iterable, List, Optional, Tuple, cast
+from osem.SectorClass import Sector, check_sector
 from osem.logging_utils import get_file_logger
 
 logger = get_file_logger(__name__, "IndexClasses.log")
@@ -16,10 +17,12 @@ class TotalReturnIndex:
     return, less the index's own annual fee (see net_growth_rate).
 
     The NACE sector code is a label for now: like spread_sector on equities and corporate bonds,
-    it does not change the valuation yet.
+    it does not change the valuation yet. Nor does the sector, the coarser grouping that
+    allocation limits will be set on.
     """
     asset_id: str  # Any unique text, such as XXIX00000011 for an illustrative index
     nace: str  # NACE sector code of the index, such as K for financials; a label for now
+    sector: Sector  # Economic sector of the index, such as Sector.FINANCIALS; never Sector.GOVERNMENT
     units: float  # Number of index units held in the position, greater than 0
     market_price: float  # Index level at the modelling date
     total_return_rate: float  # Expected annual total return of the index, before the index fee
@@ -40,9 +43,10 @@ class TotalReturnIndex:
         Raises
         ------
         ValueError
-            If asset_id or nace is not a non-empty string, units or market_price is not greater
-            than 0, total_return_rate is not greater than -1 (a loss of 100% or more), or
-            index_fee is not at least 0 and below 1. A missing value (NaN) fails these checks too.
+            If asset_id or nace is not a non-empty string, sector is not a Sector or is
+            Government, units or market_price is not greater than 0, total_return_rate is not
+            greater than -1 (a loss of 100% or more), or index_fee is not at least 0 and below 1.
+            A missing value (NaN) fails these checks too.
         """
         # Cast to object so the type checks below are not dismissed as redundant: a caller may
         # still pass a number, such as an id read from a file as an integer.
@@ -54,6 +58,7 @@ class TotalReturnIndex:
             raise ValueError(
                 f"NACE sector code of index {self.asset_id} must be a non-empty string, such as K, not {nace!r}"
             )
+        check_sector(self.sector, self.asset_id, government=False)
         # Each check below is written as "not <valid>" so that a missing value (NaN), for which
         # every comparison is False, is rejected as well
         if not self.units > 0:

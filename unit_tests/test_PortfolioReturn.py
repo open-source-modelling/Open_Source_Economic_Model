@@ -7,6 +7,7 @@ import numpy.typing as npt
 
 from osem.BondClasses import CorpBond, BondPortfolio
 from osem.FrequencyClass import Frequency
+from osem.SectorClass import Sector
 from osem.MainLoop import (
     Holdings,
     assets_exhausted,
@@ -38,6 +39,7 @@ def maturing_bond() -> CorpBond:
     return CorpBond(
         asset_id="XS0000000007",
         nace="A1.4.5",
+        sector=Sector.CONSUMER_GOODS,
         issuer="Test Issuer",
         issue_date=date(2020, 3, 1),
         maturity_date=date(2024, 3, 1),

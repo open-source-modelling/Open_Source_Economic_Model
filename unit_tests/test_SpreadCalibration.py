@@ -14,6 +14,7 @@ import pytest
 
 from osem.BondClasses import CorpBond
 from osem.FrequencyClass import Frequency
+from osem.SectorClass import Sector
 
 import numpy.typing as npt
 
@@ -47,6 +48,7 @@ def bond() -> CorpBond:
     return CorpBond(
         asset_id="XS0000000011",
         nace="A1.4.5",
+        sector=Sector.CONSUMER_GOODS,
         issuer="Test Issuer",
         issue_date=date(2020, 4, 28),
         maturity_date=date(2030, 4, 28),

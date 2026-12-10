@@ -8,6 +8,7 @@ from osem.CashClass import Cash
 from osem.SocietyClass import Society
 from osem.BondClasses import CorpBond, GovBond
 from osem.FrequencyClass import Frequency
+from osem.SectorClass import Sector
 from osem.SettingsClasses import Settings
 from osem.EquityClasses import EquityShare
 from osem.IndexClasses import TotalReturnIndex
@@ -161,6 +162,43 @@ def check_asset_type(row: Dict[str, str], expected: str, filename: str) -> None:
         )
 
 
+def read_sector(row: Dict[str, str], filename: str) -> Sector:
+    """
+    Read the Sector column of one row of an asset input file. The value must be spelled exactly
+    as one of the Sector values, such as Health Care; spaces around it are ignored. There is no
+    default: a row without a valid sector is reported.
+
+    Parameters
+    ----------
+    row: Dict[str, str]
+        One row of the input file, as read by csv.DictReader
+    filename: str
+        Path to the input file, used in the error message
+
+    Returns
+    -------
+    Sector
+        The sector of the asset in that row. Ex. Sector.HEALTH_CARE for the value Health Care
+
+    Raises
+    ------
+    ValueError
+        If the file has no Sector column, or the row's Sector is empty or not one of the Sector
+        values
+    """
+    if "Sector" not in row:
+        raise ValueError(f"{filename} has no Sector column; every asset needs a sector, such as Financials")
+    value = (row["Sector"] or "").strip()
+    try:
+        return Sector(value)
+    except ValueError:
+        allowed = ", ".join(sector.value for sector in Sector)
+        raise ValueError(
+            f"Asset {row.get('Asset_ID')} in {filename} has Sector {value!r}, which is not one of the "
+            f"sectors: {allowed}"
+        ) from None
+
+
 def get_corporate_bonds(filename: str) -> Iterator[CorpBond]:
     """
     Load the corporate bond input file into a CorpBond generator. Asset_ID is read as text, like
@@ -179,7 +217,7 @@ def get_corporate_bonds(filename: str) -> Iterator[CorpBond]:
     Raises
     ------
     ValueError
-        If a row's Asset_Type is not Corporate_Bond
+        If a row's Asset_Type is not Corporate_Bond, or its Sector is not valid (see read_sector)
     """
 
     with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
@@ -188,6 +226,7 @@ def get_corporate_bonds(filename: str) -> Iterator[CorpBond]:
             check_asset_type(row, "Corporate_Bond", filename)
             corp_bond = CorpBond(asset_id=row["Asset_ID"].strip(),
                                  nace=row["NACE"],
+                                 sector=read_sector(row, filename),
                                  issuer=None,
                                  issue_date=datetime.strptime(row["Issue_Date"], "%d/%m/%Y").date(),
                                  maturity_date=datetime.strptime(row["Maturity_Date"], "%d/%m/%Y").date(),
@@ -223,7 +262,8 @@ def get_government_bonds(filename: str) -> Iterator[GovBond]:
     Raises
     ------
     ValueError
-        If a row's Asset_Type is not Government_Bond
+        If a row's Asset_Type is not Government_Bond, or its Sector is not valid (see read_sector).
+        Every government bond's Sector must be Government.
     """
 
     with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
@@ -232,6 +272,7 @@ def get_government_bonds(filename: str) -> Iterator[GovBond]:
             check_asset_type(row, "Government_Bond", filename)
             gov_bond = GovBond(asset_id=row["Asset_ID"].strip(),
                                issuer_country=row["Issuer_Country"],
+                               sector=read_sector(row, filename),
                                issue_date=datetime.strptime(row["Issue_Date"], "%d/%m/%Y").date(),
                                maturity_date=datetime.strptime(row["Maturity_Date"], "%d/%m/%Y").date(),
                                coupon_rate=float(row["Coupon_Rate"]),
@@ -261,7 +302,8 @@ def get_total_return_indices(filename: str) -> Iterator[TotalReturnIndex]:
     Raises
     ------
     ValueError
-        If a row's Asset_Type is not Total_Return_Index
+        If a row's Asset_Type is not Total_Return_Index, or its Sector is not valid (see
+        read_sector)
     """
 
     with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
@@ -270,6 +312,7 @@ def get_total_return_indices(filename: str) -> Iterator[TotalReturnIndex]:
             check_asset_type(row, "Total_Return_Index", filename)
             total_return_index = TotalReturnIndex(asset_id=row["Asset_ID"].strip(),
                                                   nace=row["NACE"].strip(),
+                                                  sector=read_sector(row, filename),
                                                   units=float(row["Units"]),
                                                   market_price=float(row["Market_Price"]),
                                                   total_return_rate=float(row["Total_Return_Rate"]),
@@ -291,6 +334,11 @@ def get_equity_share(filename: str) -> Iterator[EquityShare]:
     -------
     generator
         Generator returning a filled EquityShare class of a single position
+
+    Raises
+    ------
+    ValueError
+        If a row's Sector is not valid (see read_sector)
     """
 
     with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
@@ -298,6 +346,7 @@ def get_equity_share(filename: str) -> Iterator[EquityShare]:
         for row in reader:
             equity_share = EquityShare(asset_id=row["Asset_ID"].strip(),
                                        nace=row["NACE"],
+                                       sector=read_sector(row, filename),
                                        issuer=None,
                                        issue_date=datetime.strptime(row["Issue_Date"], "%d/%m/%Y").date(),
                                        dividend_yield=float(row["Dividend_Yield"]),

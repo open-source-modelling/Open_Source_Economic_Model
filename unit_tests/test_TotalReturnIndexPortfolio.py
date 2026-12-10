@@ -8,6 +8,7 @@ import pytest
 
 from osem.IndexClasses import TotalReturnIndex, TotalReturnIndexPortfolio, indices_by_asset_id
 from osem.MainLoop import Holdings, portfolio_market_value
+from osem.SectorClass import Sector
 
 T0 = date(2023, 4, 29)
 
@@ -15,14 +16,14 @@ T0 = date(2023, 4, 29)
 @pytest.fixture
 def financials() -> TotalReturnIndex:
     return TotalReturnIndex(
-        asset_id="XXIX00000029", nace="K", units=10, market_price=145, total_return_rate=0.06, index_fee=0.0025
+        asset_id="XXIX00000029", nace="K", sector=Sector.FINANCIALS, units=10, market_price=145, total_return_rate=0.06, index_fee=0.0025
     )
 
 
 @pytest.fixture
 def utilities() -> TotalReturnIndex:
     return TotalReturnIndex(
-        asset_id="XXIX00000045", nace="D", units=20, market_price=180, total_return_rate=0.045, index_fee=0.003
+        asset_id="XXIX00000045", nace="D", sector=Sector.UTILITIES, units=20, market_price=180, total_return_rate=0.045, index_fee=0.003
     )
 
 

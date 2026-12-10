@@ -1,5 +1,6 @@
 from osem.EquityClasses import EquityShare, EquitySharePortfolio
 from osem.FrequencyClass import Frequency
+from osem.SectorClass import Sector
 import pytest
 import datetime
 import pandas as pd
@@ -23,6 +24,7 @@ def equity_share_1() -> EquityShare:
 
     equity_share_1 = EquityShare(asset_id=asset_id
                                  , nace=nace
+                                 , sector=Sector.CONSUMER_GOODS
                                  , issuer=issuer
                                  , issue_date=issue_date
                                  , dividend_yield=dividend_yield
@@ -42,6 +44,7 @@ def equity_share_1() -> EquityShare:
 def equity_share_2() -> EquityShare:
     equity_share_2 = EquityShare(asset_id="XXEQ00000022"
                                  , nace="A.3.1"
+                                 , sector=Sector.CONSUMER_GOODS
                                  , issuer="Test Issuer"
                                  , issue_date=datetime.date(2016, 7, 1)
                                  , dividend_yield=0.04
@@ -96,6 +99,7 @@ def test_add_to_non_empty_portfolio(equity_share_1: EquityShare, equity_share_2:
     equity_share_3 = EquityShare(
         asset_id
         , nace
+        , Sector.CONSUMER_GOODS
         , issuer
         , issue_date
         , dividend_yield

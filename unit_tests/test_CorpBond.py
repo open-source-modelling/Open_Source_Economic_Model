@@ -1,6 +1,7 @@
 import datetime
 from osem.BondClasses import CorpBond
 from osem.FrequencyClass import Frequency
+from osem.SectorClass import Sector
 import pytest
 
 
@@ -8,6 +9,7 @@ import pytest
 def corp_bond() -> CorpBond:
     asset_id = "XS0000000001"
     nace = "AB.2"
+    sector = Sector.CONSUMER_GOODS
     issuer = "Test Issuer"
     issue_date = datetime.date(2015, 12, 1)
     maturity_date = datetime.date(2030, 12, 1)
@@ -26,6 +28,7 @@ def corp_bond() -> CorpBond:
     corp_bond = CorpBond(
         asset_id,
         nace,
+        sector,
         issuer,
         issue_date,
         maturity_date,
@@ -61,6 +64,7 @@ def test_construct(corp_bond: CorpBond):
     market_price = 50
 
     assert nace == corp_bond.nace
+    assert corp_bond.sector == Sector.CONSUMER_GOODS
     assert issuer == corp_bond.issuer
     assert issue_date == corp_bond.issue_date
     assert maturity_date == corp_bond.maturity_date

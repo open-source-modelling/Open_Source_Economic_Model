@@ -13,22 +13,24 @@ from osem.ImportData import (
     get_equity_share,
     get_government_bonds,
     get_total_return_indices,
+    read_sector,
 )
 from osem.IndexClasses import TotalReturnIndex, indices_by_asset_id
+from osem.SectorClass import Sector
 from pathlib import Path
 
 CORP_HEADER = (
-    "Asset_ID,Asset_Type,NACE,Issue_Date,Maturity_Date,Notional_Amount,Coupon_Rate,Spread_Country,"
+    "Asset_ID,Asset_Type,NACE,Sector,Issue_Date,Maturity_Date,Notional_Amount,Coupon_Rate,Spread_Country,"
     "Spread_Sector,Z_Spread,Spread_Stress,Frequency,Recovery_Rate,Default_Probability,Units,Market_Price\n"
 )
 GOV_HEADER = (
-    "Asset_ID,Asset_Type,Issuer_Country,Issue_Date,Maturity_Date,Notional_Amount,Coupon_Rate,Z_Spread,"
+    "Asset_ID,Asset_Type,Issuer_Country,Sector,Issue_Date,Maturity_Date,Notional_Amount,Coupon_Rate,Z_Spread,"
     "Frequency,Units,Market_Price\n"
 )
-CORP_ROW = "XS0000001234,{asset_type},A1.4.5,3/12/2021,12/12/2026,100,0.03,0,0,0.01,0,1,0.4,0.03,100,94\n"
-GOV_ROW = "5004,{asset_type},Italy,01/09/2020,01/09/2030,100,0.0075,0,2,120,83.78\n"
-INDEX_HEADER = "Asset_ID,Asset_Type,NACE,Index_Name,Units,Market_Price,Total_Return_Rate,Index_Fee\n"
-INDEX_ROW = "XXIX00000011,{asset_type},C,Illustrative euro manufacturing TR,10,220,0.065,0.003\n"
+CORP_ROW = "XS0000001234,{asset_type},A1.4.5,Consumer Goods,3/12/2021,12/12/2026,100,0.03,0,0,0.01,0,1,0.4,0.03,100,94\n"
+GOV_ROW = "5004,{asset_type},Italy,Government,01/09/2020,01/09/2030,100,0.0075,0,2,120,83.78\n"
+INDEX_HEADER = "Asset_ID,Asset_Type,NACE,Sector,Index_Name,Units,Market_Price,Total_Return_Rate,Index_Fee\n"
+INDEX_ROW = "XXIX00000011,{asset_type},C,Industrials,Illustrative euro manufacturing TR,10,220,0.065,0.003\n"
 
 # Every [INPUT] key; get_configuration requires each of them
 INPUT_SECTION = (
@@ -79,6 +81,7 @@ def test_get_corporate_bonds(tmp_path: Path) -> None:
     assert len(bonds) == 1
     assert isinstance(bonds[0], CorpBond)
     assert bonds[0].asset_id == "XS0000001234"
+    assert bonds[0].sector == Sector.CONSUMER_GOODS
     assert bonds[0].maturity_date == date(2026, 12, 12)
 
 
@@ -93,6 +96,7 @@ def test_get_government_bonds(tmp_path: Path) -> None:
     assert isinstance(bond, GovBond)
     assert bond.asset_id == "5004"
     assert bond.issuer_country == "Italy"
+    assert bond.sector == Sector.GOVERNMENT
     assert bond.issue_date == date(2020, 9, 1)
     assert bond.maturity_date == date(2030, 9, 1)
     assert bond.notional_amount == 100
@@ -132,14 +136,15 @@ def test_bond_file_without_asset_type_column_is_rejected(tmp_path: Path)-> None:
 def test_get_equity_share_reads_the_asset_id_as_text(tmp_path: Path)-> None:
     equity_file = tmp_path / "Equity_Portfolio.csv"
     equity_file.write_text(
-        "Asset_ID,Asset_Type,NACE,Issue_Date,Dividend_Yield,Frequency,Units,Market_Price,Growth_Rate,"
+        "Asset_ID,Asset_Type,NACE,Sector,Issue_Date,Dividend_Yield,Frequency,Units,Market_Price,Growth_Rate,"
         "Spread_Country,Spread_Sector,Spread_Stress\n"
-        " XXEQ00011250 ,Equity_Share,A1.4.5,3/12/2021,0.03,1,100,123.01,0.01,0,0,0\n"
+        " XXEQ00011250 ,Equity_Share,A1.4.5,Consumer Goods,3/12/2021,0.03,1,100,123.01,0.01,0,0,0\n"
     )
 
     shares = list(get_equity_share(str(equity_file)))
 
     assert [share.asset_id for share in shares] == ["XXEQ00011250"]
+    assert shares[0].sector == Sector.CONSUMER_GOODS
 
 
 def test_get_cash_reads_the_asset_id_as_text(tmp_path: Path)-> None:
@@ -173,6 +178,7 @@ def test_get_total_return_indices(tmp_path: Path) -> None:
     assert isinstance(index, TotalReturnIndex)
     assert index.asset_id == "XXIX00000011"
     assert index.nace == "C"
+    assert index.sector == Sector.INDUSTRIALS
     assert index.units == 10.0
     assert index.market_price == 220.0
     assert index.total_return_rate == 0.065
@@ -197,3 +203,50 @@ def test_fixture_index_file_holds_the_15_dummy_indices() -> None:
     assert all(index.units == 10.0 for index in indices.values())
     # Different fees, so a run on the fixture uses each index's own fee
     assert len({index.index_fee for index in indices.values()}) > 1
+
+
+def test_read_sector_ignores_spaces_around_the_value() -> None:
+    row = {"Asset_ID": "XXEQ00011250", "Sector": " Health Care "}
+
+    assert read_sector(row, "Equity_Portfolio.csv") is Sector.HEALTH_CARE
+
+
+@pytest.mark.parametrize("value", ["", "   ", "financials", "Financial", "Telecom", "Health_Care"])
+def test_read_sector_rejects_a_value_that_is_not_a_sector(value: str) -> None:
+    row = {"Asset_ID": "XXEQ00011250", "Sector": value}
+
+    # The message names the asset and the file, and lists every allowed spelling
+    with pytest.raises(ValueError, match=r"Asset XXEQ00011250 in Equity_Portfolio.csv has Sector .* Basic Materials, .* Utilities"):
+        read_sector(row, "Equity_Portfolio.csv")
+
+
+def test_asset_file_without_sector_column_is_rejected(tmp_path: Path) -> None:
+    index_file = tmp_path / "Index_Portfolio.csv"
+    index_file.write_text(
+        INDEX_HEADER.replace("Sector,", "") + INDEX_ROW.format(asset_type="Total_Return_Index").replace("Industrials,", "")
+    )
+
+    with pytest.raises(ValueError, match="Index_Portfolio.csv has no Sector column"):
+        list(get_total_return_indices(str(index_file)))
+
+
+def test_government_bond_file_rejects_a_sector_other_than_government(tmp_path: Path) -> None:
+    bond_file = tmp_path / "Government_Bond_Portfolio.csv"
+    bond_file.write_text(GOV_HEADER + GOV_ROW.format(asset_type="Government_Bond").replace("Government,", "Financials,"))
+
+    with pytest.raises(ValueError, match="Sector of government bond 5004 must be Government"):
+        list(get_government_bonds(str(bond_file)))
+
+
+def test_fixture_files_give_every_asset_a_sector() -> None:
+    conf = get_configuration(os.path.join(os.getcwd(), "unit_tests", "fixed_settings", "ALM.ini"), os)
+
+    equities = list(get_equity_share(conf.input_equity_portfolio))
+    corporate_bonds = list(get_corporate_bonds(conf.input_corporate_bond_portfolio))
+    government_bonds = list(get_government_bonds(conf.input_government_bond_portfolio))
+    indices = list(get_total_return_indices(conf.input_index_portfolio))
+
+    # The loaders already reject a missing or unknown sector; this checks the committed files load
+    assert all(isinstance(asset.sector, Sector) for asset in equities + corporate_bonds + indices)
+    assert all(bond.sector is Sector.GOVERNMENT for bond in government_bonds)
+    assert {share.sector for share in equities} == {Sector.BASIC_MATERIALS, Sector.CONSUMER_GOODS, Sector.ENERGY}

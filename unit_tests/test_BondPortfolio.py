@@ -1,5 +1,6 @@
 from osem.BondClasses import BondPortfolio, CorpBond, FixedCouponBond
 from osem.FrequencyClass import Frequency
+from osem.SectorClass import Sector
 import pytest
 import datetime
 import dataclasses
@@ -26,6 +27,7 @@ def corp_bond_1() -> CorpBond:
     corp_bond1 = CorpBond(
         asset_id,
         nace,
+        Sector.CONSUMER_GOODS,
         issuer,
         issue_date,
         maturity_date,
@@ -66,6 +68,7 @@ def corp_bond_2() -> CorpBond:
     corp_bond2 = CorpBond(
         asset_id,
         nace,
+        Sector.CONSUMER_GOODS,
         issuer,
         issue_date,
         maturity_date,
@@ -128,6 +131,7 @@ def test_add_to_non_empty_portfolio(corp_bond_1: CorpBond, corp_bond_2: CorpBond
     corp_bond3 = CorpBond(
         asset_id,
         nace,
+        Sector.CONSUMER_GOODS,
         issuer,
         issue_date,
         maturity_date,

@@ -9,6 +9,7 @@ from dataclasses import replace
 from osem.CurvesClass import Curves
 from osem.EquityClasses import EquityShare
 import osem.FrequencyClass as FrequencyClass
+from osem.SectorClass import Sector
 
 
 @pytest.fixture
@@ -24,6 +25,7 @@ def equity_share() -> EquityShare:
     growth_rate = 0.01
 
     equity_share = EquityShare(asset_id=asset_id, nace=nace,
+                               sector=Sector.CONSUMER_GOODS,
                                issuer=issuer
                                , issue_date=issue_date
                                , dividend_yield=dividend_yield
@@ -51,6 +53,7 @@ def test_construct():
 
     test_share_1 = EquityShare(asset_id=asset_id
                                , nace=nace
+                               , sector=Sector.CONSUMER_GOODS
                                , issuer=issuer
                                , issue_date=issue_date
                                , dividend_yield=dividend_yield
@@ -65,6 +68,7 @@ def test_construct():
 
     assert test_share_1.asset_id == asset_id
     assert test_share_1.nace == nace
+    assert test_share_1.sector == Sector.CONSUMER_GOODS
     assert test_share_1.issuer == issuer
     assert test_share_1.issue_date == issue_date
     assert test_share_1.dividend_yield == dividend_yield
@@ -104,6 +108,7 @@ def _make_equity_share(frequency: FrequencyClass.Frequency) -> EquityShare:
     return EquityShare(
         asset_id="XXEQ00000014",
         nace="A.1.2",
+        sector=Sector.CONSUMER_GOODS,
         issuer="Open Source Modelling",
         issue_date=datetime.date(2015, 12, 1),
         dividend_yield=0.03,
@@ -156,6 +161,19 @@ def test_invalid_frequency_rejected_at_construction(frequency: FrequencyClass.Fr
 def test_invalid_asset_id_rejected_at_construction(asset_id: object):
     with pytest.raises(ValueError, match="Asset ID must be a non-empty string"):
         replace(_make_equity_share(FrequencyClass.Frequency.ANNUAL), asset_id=asset_id)
+
+
+@pytest.mark.parametrize(
+    "sector, message",
+    [
+        ("Consumer Goods", "Sector of asset XXEQ00000014 must be a Sector"),  # The text, not the Sector member
+        (None, "Sector of asset XXEQ00000014 must be a Sector"),
+        (Sector.GOVERNMENT, "Sector of asset XXEQ00000014 is Government"),
+    ],
+)
+def test_invalid_sector_rejected_at_construction(sector: object, message: str):
+    with pytest.raises(ValueError, match=message):
+        replace(_make_equity_share(FrequencyClass.Frequency.ANNUAL), sector=sector)
 
 
 class FlatCurve(Curves):
