@@ -133,6 +133,19 @@ def test_bond_file_without_asset_type_column_is_rejected(tmp_path: Path)-> None:
         list(get_government_bonds(str(bond_file)))
 
 
+def test_get_equity_share_rejects_duplicate_positions(tmp_path: Path) -> None:
+    equity_file = tmp_path / "Equity_Portfolio.csv"
+    header = (
+        "Asset_ID,Asset_Type,NACE,Sector,Issue_Date,Dividend_Yield,Frequency,Units,"
+        "Market_Price,Growth_Rate,Spread_Country,Spread_Sector,Spread_Stress\n"
+    )
+    row = "{},Equity_Share,A1.4.5,Consumer Goods,3/12/2021,0.03,1,{},123.01,0.01,0,0,0\n"
+    equity_file.write_text(header + row.format("XXEQ00011250", 5) + row.format(" XXEQ00011250 ", 10))
+
+    with pytest.raises(ValueError, match="XXEQ00011250"):
+        list(get_equity_share(str(equity_file)))
+
+
 def test_get_equity_share_reads_the_asset_id_as_text(tmp_path: Path)-> None:
     equity_file = tmp_path / "Equity_Portfolio.csv"
     equity_file.write_text(

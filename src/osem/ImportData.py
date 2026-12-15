@@ -399,8 +399,7 @@ def get_allocation_bands(filename: str) -> AllocationBands:
 
 def get_equity_share(filename: str) -> Iterator[EquityShare]:
     """
-    Load an equity input file into an EquityShare class generator. Asset_ID is read as text, like
-    every asset id.
+    Load an equity input file into an EquityShare class generator. Each Asset_ID must be unique.
 
     Parameters
     ----------
@@ -415,13 +414,18 @@ def get_equity_share(filename: str) -> Iterator[EquityShare]:
     Raises
     ------
     ValueError
-        If a row's Sector is not valid (see read_sector)
+        If a row's Sector is not valid (see read_sector) or an Asset_ID occurs more than once
     """
 
     with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
         reader = csv.DictReader(csv_file)
+        seen_ids: set[str] = set()
         for row in reader:
-            equity_share = EquityShare(asset_id=row["Asset_ID"].strip(),
+            asset_id = row["Asset_ID"].strip()
+            if asset_id in seen_ids:
+                raise ValueError(f"Equity asset ID {asset_id} is used more than once in {filename}")
+            seen_ids.add(asset_id)
+            equity_share = EquityShare(asset_id=asset_id,
                                        nace=row["NACE"],
                                        sector=read_sector(row, filename),
                                        issuer=None,
