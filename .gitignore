@@ -1,5 +1,8 @@
 Logs/*
 !/Logs/.gitkeep
+# Log folders created by running from another folder, such as src/
+**/Logs/
+!/Logs/
 .ipynb_checkpoints/
 __pycache__/
 *.pyc
