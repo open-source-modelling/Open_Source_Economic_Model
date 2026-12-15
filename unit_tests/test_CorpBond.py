@@ -1,4 +1,5 @@
 import datetime
+from dataclasses import replace
 from osem.BondClasses import CorpBond
 from osem.FrequencyClass import Frequency
 from osem.SectorClass import Sector
@@ -44,6 +45,13 @@ def corp_bond() -> CorpBond:
         units,
         market_price)
     return corp_bond
+
+
+def test_coupon_dates_keep_issue_day_after_february(corp_bond: CorpBond):
+    issue = datetime.date(2024, 1, 31)
+    maturity = datetime.date(2024, 3, 31)
+    bond = replace(corp_bond, issue_date=issue, maturity_date=maturity, frequency=Frequency.MONTHLY)
+    assert list(bond.generate_coupon_dates(issue)) == [issue, datetime.date(2024, 2, 29), maturity]
 
 
 def test_construct(corp_bond: CorpBond):

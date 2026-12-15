@@ -149,14 +149,12 @@ class EquityShare:
         Iterator[date]
             Dividend payment dates on or after modelling_date and on or before end_date.
         """
-        delta = relativedelta(months=(12 // self.frequency))
-        this_date = self.issue_date - delta
-        while this_date < end_date:  # Coupon payment dates
-            this_date = this_date + delta
-            if this_date < modelling_date:  # Not interested in past payments
-                continue
-            if this_date <= end_date:
-                yield this_date  # ? What is the advantage of yield here?
+        delta = relativedelta(months=12 // self.frequency, day=self.issue_date.day)
+        this_date = self.issue_date
+        while this_date <= end_date:
+            if this_date >= modelling_date:
+                yield this_date
+            this_date += delta
 
     def create_single_cash_flows(self, modelling_date: date, end_date: date, growth_rate: float)->Dict[date, float]:
         """

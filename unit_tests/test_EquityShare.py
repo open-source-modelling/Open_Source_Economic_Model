@@ -87,6 +87,13 @@ def test_dividend_dates(equity_share: EquityShare):
     assert dividend_dates[-1] <= end_date
 
 
+def test_dividend_dates_keep_issue_day_after_february(equity_share: EquityShare):
+    issue = datetime.date(2023, 1, 30)
+    end = datetime.date(2023, 3, 30)
+    share = replace(equity_share, issue_date=issue, frequency=FrequencyClass.Frequency.MONTHLY)
+    assert list(share.generate_dividend_dates(issue, end)) == [issue, datetime.date(2023, 2, 28), end]
+
+
 def test_dividend_amount(equity_share: EquityShare):
     # dividend_yield is the yield per payment, not annualised, so no division by the frequency
     market_price = 100.0
