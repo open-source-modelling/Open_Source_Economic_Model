@@ -116,14 +116,12 @@ class FixedCouponBond:
 
         last_date = self.maturity_date
 
-        delta = relativedelta(months=(12 // self.frequency))
-        this_date = self.issue_date - delta
-        while this_date < last_date:  # Coupon payment dates
-            this_date = this_date + delta
-            if this_date < modelling_date: #Not interested in past payments
-                continue
-            if this_date <= last_date:
+        delta = relativedelta(months=12 // self.frequency, day=self.issue_date.day)
+        this_date = self.issue_date
+        while this_date <= last_date:
+            if this_date >= modelling_date:
                 yield this_date
+            this_date += delta
 
 
     def create_single_cash_flows(self, modelling_date: date) -> Dict[date, float]:
