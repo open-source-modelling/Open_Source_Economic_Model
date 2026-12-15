@@ -532,6 +532,24 @@ class BondPortfolio():
         """
         return [asset_id for asset_id, bond in self.bonds.items() if isinstance(bond, bond_type)]
 
+    def sectors(self) -> Dict[str, Sector]:
+        """
+        List the sector of each bond in the portfolio: Sector.GOVERNMENT for every government
+        bond, and the issuer's sector for every corporate bond.
+
+        Parameters
+        ----------
+        self: BondPortfolio instance
+
+        Returns
+        -------
+        Dict[str, Sector]
+            The sector of each bond, keyed by asset_id, in portfolio order. These are the ids of
+            the rows in the DataFrames of init_bond_portfolio_to_dataframe. Empty if the portfolio
+            holds no bonds.
+        """
+        return {bond.asset_id: bond.sector for bond in self.bonds.values()}
+
     def create_aggregate_coupon_dates(self, modelling_date:date) -> Dict[date, float]:
         """
         Add up the coupons of all bonds in the portfolio on each payment date, for dates

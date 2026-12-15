@@ -1,4 +1,4 @@
-from osem.BondClasses import BondPortfolio, CorpBond, FixedCouponBond
+from osem.BondClasses import BondPortfolio, CorpBond, FixedCouponBond, GovBond
 from osem.FrequencyClass import Frequency
 from osem.SectorClass import Sector
 import pytest
@@ -149,6 +149,34 @@ def test_add_to_non_empty_portfolio(corp_bond_1: CorpBond, corp_bond_2: CorpBond
     corporate_bond_portfolio.add(corp_bond3)
     assert len(corporate_bond_portfolio.bonds) == 3
     assert (corp_bond3.asset_id in corporate_bond_portfolio.bonds)
+
+
+def test_sectors_lists_every_bond_in_dataframe_order(corp_bond_1: CorpBond) -> None:
+    gov_bond = GovBond(
+        asset_id="XS0000000004",
+        issuer_country="Slovenia",
+        sector=Sector.GOVERNMENT,
+        issue_date=datetime.date(2020, 6, 30),
+        maturity_date=datetime.date(2030, 6, 30),
+        coupon_rate=0.01,
+        notional_amount=100,
+        zspread=0.0,
+        frequency=Frequency.ANNUAL,
+        units=50,
+        market_price=85,
+    )
+    bond_portfolio = BondPortfolio({corp_bond_1.asset_id: corp_bond_1, gov_bond.asset_id: gov_bond})
+
+    sectors = bond_portfolio.sectors()
+
+    assert list(sectors.items()) == [("XS0000000001", Sector.CONSUMER_GOODS), ("XS0000000004", Sector.GOVERNMENT)]
+    # The same ids, in the same order, as the rows of the portfolio's DataFrames
+    _, _, units = bond_portfolio.init_bond_portfolio_to_dataframe(datetime.date(2023, 4, 29))
+    assert list(sectors) == list(units.index)
+
+
+def test_sectors_of_an_empty_portfolio() -> None:
+    assert BondPortfolio().sectors() == {}
 
 
 def test_create_coupon_dates_single_bond(corp_bond_1: CorpBond):

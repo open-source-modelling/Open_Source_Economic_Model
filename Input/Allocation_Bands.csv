@@ -1,0 +1,18 @@
+Group_Type,Group,Min_Weight,Max_Weight
+Asset_Class,Equity,0.05,0.25
+Asset_Class,Corporate_Bond,0.10,0.30
+Asset_Class,Government_Bond,0.40,0.75
+Asset_Class,Total_Return_Index,0.00,0.10
+Sector,Basic Materials,0.00,0.15
+Sector,Consumer Goods,0.00,0.15
+Sector,Consumer Services,0.00,0.15
+Sector,Energy,0.00,0.15
+Sector,Financials,0.00,0.15
+Sector,Health Care,0.00,0.15
+Sector,Industrials,0.00,0.15
+Sector,Real Estate,0.00,0.15
+Sector,Retail,0.00,0.15
+Sector,Technology,0.00,0.15
+Sector,Telecommunications,0.00,0.15
+Sector,Transport,0.00,0.15
+Sector,Utilities,0.00,0.15

@@ -5,12 +5,17 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import pandas as pd
 
+from osem.AllocationClasses import AllocationBand, AllocationBands, AssetClass
+from osem.ImportData import get_allocation_bands
+from osem.MainLoop import BAND_TOLERANCE
+from osem.SectorClass import Sector, sector_column
 from osem.logging_utils import get_file_logger
 
 logger = get_file_logger(__name__, "ALM.log")
 
 RESULTS_FILE = "Results.csv"
 POLICY_HISTORY_FILE = "UL_Policy_History.csv"
+ALLOCATION_BANDS_FILE = "Allocation_Bands.csv"
 REPORT_FILE = "Report.html"
 TEMPLATE_FILE = "report_template.html"
 CHART_LIBRARY_FILE = "chart.umd.js"
@@ -18,6 +23,14 @@ CHART_LIBRARY_FILE = "chart.umd.js"
 # Largest error allowed in a reconciliation, relative to the size of the balance being checked.
 # Float64 noise over a 50 year run stays around 1e-13.
 RECONCILIATION_TOLERANCE = 1e-9
+
+# The Results.csv column that holds the market value of each asset class
+ASSET_CLASS_COLUMNS: Dict[AssetClass, str] = {
+    AssetClass.EQUITY: "Equity market value",
+    AssetClass.CORPORATE_BOND: "Corporate bond market value",
+    AssetClass.GOVERNMENT_BOND: "Government bond market value",
+    AssetClass.TOTAL_RETURN_INDEX: "Index market value",
+}
 
 # Most policies the report draws a lane for. A portfolio can hold tens of thousands, and a lane
 # for each makes the page unreadable and its year slider unusably slow.
@@ -214,6 +227,163 @@ def _build_policies(results: pd.DataFrame, history: pd.DataFrame, limit: int) ->
     return sorted(policies.values(), key=lambda policy: rank[policy["id"]])
 
 
+def _weight(value: float, market_value: float) -> Optional[float]:
+    """
+    Calculate the weight of one sector in the invested portfolio at one date.
+
+    Parameters
+    ----------
+    value: float
+        The market value of the sector
+    market_value: float
+        The market value of the whole invested portfolio (End market value), excluding cash
+
+    Returns
+    -------
+    Optional[float]
+        The weight rounded to six decimals, finer than the report displays, or None if either
+        value is missing or the portfolio is worth nothing
+    """
+    if pd.isna(value) or pd.isna(market_value) or market_value == 0.0:
+        return None
+    return round(float(value) / float(market_value), 6)
+
+
+def _sector_weights(results: pd.DataFrame) -> List[Dict[str, Any]]:
+    """
+    Calculate the weight of each sector in the invested portfolio, cash excluded, at the
+    modelling date and at the last date. A sector that holds nothing on both dates is left out.
+
+    Parameters
+    ----------
+    results: pd.DataFrame
+        The contents of Results.csv
+
+    Returns
+    -------
+    List[Dict[str, Any]]
+        For each sector: its name and its weight at the first and the last date, largest weight
+        at the last date first. Sectors with equal weights stay in reporting order, and a sector
+        without a weight at the last date comes after the rest.
+    """
+    market_value = results["End market value"]
+    weights: List[Dict[str, Any]] = []
+    for sector in Sector:
+        values = results[sector_column(sector)]
+        start, end = float(values.iloc[0]), float(values.iloc[-1])
+        if start == 0.0 and end == 0.0:
+            continue
+        weights.append({
+            "name": sector.value,
+            "start": _weight(start, float(market_value.iloc[0])),
+            "end": _weight(end, float(market_value.iloc[-1])),
+        })
+    # sorted keeps the order of equal keys, also with reverse=True
+    return sorted(weights, key=lambda weight: -1.0 if weight["end"] is None else weight["end"], reverse=True)
+
+
+def _rounded(weight: Any) -> Optional[float]:
+    """
+    Round a weight to six decimals, finer than the report displays.
+
+    Parameters
+    ----------
+    weight: Any
+        The weight, a float or NaN
+
+    Returns
+    -------
+    Optional[float]
+        The rounded weight, or None for NaN
+    """
+    return None if pd.isna(weight) else round(float(weight), 6)
+
+
+def _band_weights(results: pd.DataFrame, band: AllocationBand) -> pd.Series:
+    """
+    Calculate the weight of the group of one band in the invested portfolio, cash excluded, at
+    every date.
+
+    Parameters
+    ----------
+    results: pd.DataFrame
+        The contents of Results.csv
+    band: AllocationBand
+        The band, on an asset class or a sector
+
+    Returns
+    -------
+    pd.Series
+        The weight at each date; NaN where the portfolio is worth nothing
+    """
+    if isinstance(band.group, AssetClass):
+        column = ASSET_CLASS_COLUMNS[band.group]
+    else:
+        column = sector_column(band.group)
+    market_value = results["End market value"]
+    # A portfolio worth nothing has no weights, rather than infinite ones
+    return results[column] / market_value.replace(0.0, np.nan)
+
+
+def _band_breached(results: pd.DataFrame, band: AllocationBand) -> pd.Series:
+    """
+    Find the dates on which the weight of a band's group is outside the band, with the same
+    tolerance for rounding as the model. A date without a weight is not a breach.
+
+    Parameters
+    ----------
+    results: pd.DataFrame
+        The contents of Results.csv
+    band: AllocationBand
+        The band
+
+    Returns
+    -------
+    pd.Series
+        True on each date the band is breached
+    """
+    weights = _band_weights(results, band)
+    return (weights < band.min_weight - BAND_TOLERANCE) | (weights > band.max_weight + BAND_TOLERANCE)
+
+
+def _allocation_bands(results: pd.DataFrame, bands: AllocationBands) -> List[Dict[str, Any]]:
+    """
+    Describe each allocation band for the report: its limits, the weight of its group at the
+    start and the end of the run and its lowest and highest weight after the modelling date,
+    and the years it was breached after rebalancing. The modelling date is not counted as a
+    breach, as the portfolio is not rebalanced then.
+
+    Parameters
+    ----------
+    results: pd.DataFrame
+        The contents of Results.csv
+    bands: AllocationBands
+        The bands of the run, from Allocation_Bands.csv in the output folder
+
+    Returns
+    -------
+    List[Dict[str, Any]]
+        One entry per band, asset classes first and then sectors, each in reporting order
+    """
+    described: List[Dict[str, Any]] = []
+    for band in bands.bands():
+        weights = _band_weights(results, band)
+        projected = weights.iloc[1:].dropna()
+        breached = _band_breached(results, band).iloc[1:]
+        described.append({
+            "name": str(band.group).replace("_", " "),
+            "type": "Asset class" if isinstance(band.group, AssetClass) else "Sector",
+            "min": band.min_weight,
+            "max": band.max_weight,
+            "start": _rounded(weights.iloc[0]),
+            "end": _rounded(weights.iloc[-1]),
+            "lowest": _rounded(projected.min()) if not projected.empty else None,
+            "highest": _rounded(projected.max()) if not projected.empty else None,
+            "breach_years": [int(str(date)[:4]) for date in breached.index[breached.to_numpy()]],
+        })
+    return described
+
+
 def _check(name: str, errors: pd.Series, scale: pd.Series) -> Dict[str, Any]:
     """
     Turn the errors of one reconciliation into a result. A missing value fails the check, because
@@ -240,7 +410,7 @@ def _check(name: str, errors: pd.Series, scale: pd.Series) -> Dict[str, Any]:
     return {"name": name, "passed": passed, "max_error": largest}
 
 
-def reconcile_results(results: pd.DataFrame, history: pd.DataFrame) -> List[Dict[str, Any]]:
+def reconcile_results(results: pd.DataFrame, history: pd.DataFrame, bands: AllocationBands) -> List[Dict[str, Any]]:
     """
     Confirm that the numbers shown in the report add up. Uses the unrounded results.
 
@@ -250,6 +420,8 @@ def reconcile_results(results: pd.DataFrame, history: pd.DataFrame) -> List[Dict
         The contents of Results.csv
     history: pd.DataFrame
         The contents of UL_Policy_History.csv, empty for a cashflow run
+    bands: AllocationBands
+        The allocation bands of the run
 
     Returns
     -------
@@ -283,6 +455,24 @@ def reconcile_results(results: pd.DataFrame, history: pd.DataFrame) -> List[Dict
             (government - results["Bond market value"]).clip(lower=0.0) + (-government).clip(lower=0.0),
             results["Bond market value"],
         ),
+        _check(
+            "Sectors add up to market value",
+            sum(results[sector_column(sector)] for sector in Sector) - results["End market value"],
+            results["End market value"],
+        ),
+        # Only government bonds have the Government sector, so the two are the same positions
+        _check(
+            "Government sector equals government bonds",
+            results[sector_column(Sector.GOVERNMENT)] - government,
+            government,
+        ),
+        # The report finds the breaches from the weights; the model counted them after rebalancing
+        _check(
+            "Band breaches match the model's count",
+            sum((_band_breached(results, band).astype(float) for band in bands.bands()), pd.Series(0.0, index=results.index))
+            - results["Allocation bands breached"],
+            pd.Series(1.0, index=results.index),
+        ),
     ]
 
     if unit_linked:
@@ -307,7 +497,7 @@ def reconcile_results(results: pd.DataFrame, history: pd.DataFrame) -> List[Dict
     return checks
 
 
-def build_report_data(results: pd.DataFrame, history: pd.DataFrame) -> Dict[str, Any]:
+def build_report_data(results: pd.DataFrame, history: pd.DataFrame, bands: AllocationBands) -> Dict[str, Any]:
     """
     Arrange the saved results into the structure that the report page draws from.
 
@@ -317,6 +507,8 @@ def build_report_data(results: pd.DataFrame, history: pd.DataFrame) -> Dict[str,
         The contents of Results.csv, indexed by date as text (YYYY-MM-DD)
     history: pd.DataFrame
         The contents of UL_Policy_History.csv, empty for a cashflow run
+    bands: AllocationBands
+        The allocation bands of the run, from Allocation_Bands.csv; empty if none were set
 
     Returns
     -------
@@ -354,6 +546,9 @@ def build_report_data(results: pd.DataFrame, history: pd.DataFrame) -> Dict[str,
         "cash_before_trade": _values(results["Cash before trade"]),
         "obligation": _values(results["UL reserve"] if unit_linked else results["Remaining liability payments"]),
         "flows": [{"label": label, "values": _values(flow)} for label, flow in flows.items()],
+        "sectors": _sector_weights(results),
+        "bands": _allocation_bands(results, bands),
+        "band_sales": _values(results["Band rebalancing sales"]),
     }
 
     if unit_linked:
@@ -363,7 +558,7 @@ def build_report_data(results: pd.DataFrame, history: pd.DataFrame) -> Dict[str,
         data["policies"] = _build_policies(results, history, POLICY_LANES)
         data["policies_total"] = int(history["Policy_ID"].nunique()) if not history.empty else 0
 
-    data["checks"] = reconcile_results(results, history)
+    data["checks"] = reconcile_results(results, history, bands)
     return data
 
 
@@ -399,7 +594,8 @@ def create_report(output_path: str) -> Path:
     Parameters
     ----------
     output_path: str
-        The folder that holds Results.csv, and UL_Policy_History.csv for a unit_linked run
+        The folder that holds Results.csv and Allocation_Bands.csv, and UL_Policy_History.csv for
+        a unit_linked run
 
     Returns
     -------
@@ -415,7 +611,11 @@ def create_report(output_path: str) -> Path:
     if _is_unit_linked(results):
         history = pd.read_csv(output_folder / POLICY_HISTORY_FILE, keep_default_na=False)
 
-    data = build_report_data(results, history)
+    bands = get_allocation_bands(str(output_folder / ALLOCATION_BANDS_FILE))
+    data = build_report_data(results, history, bands)
+    for band in data["bands"]:
+        if band["breach_years"]:
+            logger.warning("Allocation band on %s breached in %s", band["name"], ", ".join(map(str, band["breach_years"])))
     for check in data["checks"]:
         if not check["passed"]:
             logger.warning("Report check failed: %s (largest relative error %s)", check["name"], check["max_error"])

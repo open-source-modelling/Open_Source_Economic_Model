@@ -414,6 +414,23 @@ class EquitySharePortfolio():
         """
         self.equity_share.update({equity_share.asset_id: equity_share})
 
+    def sectors(self) -> Dict[str, Sector]:
+        """
+        List the sector of each equity share in the portfolio.
+
+        Parameters
+        ----------
+        self: EquitySharePortfolio class instance
+
+        Returns
+        -------
+        Dict[str, Sector]
+            The sector of each equity share, keyed by asset_id, in portfolio order. These are the
+            ids of the rows in the DataFrames of init_equity_portfolio_to_dataframe. Empty if the
+            portfolio holds no equity shares.
+        """
+        return {equity_share.asset_id: equity_share.sector for equity_share in self.equity_share.values()}
+
     def create_dividend_flows(self, modelling_date: date, end_date: date) -> Dict[str, Dict[date, float]]:
         """
         Create a dictionary with the dates at which the dividends are paid out and the amounts per unit for

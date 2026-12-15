@@ -172,6 +172,23 @@ class TotalReturnIndexPortfolio():
         """
         self.indices[total_return_index.asset_id] = total_return_index
 
+    def sectors(self) -> Dict[str, Sector]:
+        """
+        List the sector of each index in the portfolio.
+
+        Parameters
+        ----------
+        self: TotalReturnIndexPortfolio instance
+
+        Returns
+        -------
+        Dict[str, Sector]
+            The sector of each index, keyed by asset_id, in portfolio order. These are the ids of
+            the rows in the DataFrames of init_index_portfolio_to_dataframe. Empty if the
+            portfolio holds no indices.
+        """
+        return {asset_id: total_return_index.sector for asset_id, total_return_index in self.indices.items()}
+
     def init_index_portfolio_to_dataframe(self, modelling_date: date) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
         """
         Create the initial market price, growth rate and units DataFrames of the portfolio. The

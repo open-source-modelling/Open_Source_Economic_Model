@@ -2,8 +2,9 @@ import os
 import pandas as pd
 import csv
 import configparser
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Iterator, List, Optional
 from datetime import date, datetime
+from osem.AllocationClasses import AllocationBand, AllocationBands, AllocationGroup, AssetClass
 from osem.CashClass import Cash
 from osem.SocietyClass import Society
 from osem.BondClasses import CorpBond, GovBond
@@ -79,6 +80,7 @@ def get_configuration(ini_file: str, op_sys: Any = os, config_parser: Optional[c
         configuration.input_corporate_bond_portfolio = op_sys.path.join(input_path, inp["corporate_bonds"])
         configuration.input_government_bond_portfolio = op_sys.path.join(input_path, inp["government_bonds"])
         configuration.input_index_portfolio = op_sys.path.join(input_path, inp["indices"])
+        configuration.input_allocation_bands = op_sys.path.join(input_path, inp["allocation_bands"])
         configuration.input_cash_portfolio = op_sys.path.join(input_path, inp["cash"])
         configuration.input_equity_portfolio = op_sys.path.join(input_path, inp["equities"])
         configuration.input_param_no_VA = op_sys.path.join(input_path, inp["param_no_VA"])
@@ -318,6 +320,81 @@ def get_total_return_indices(filename: str) -> Iterator[TotalReturnIndex]:
                                                   total_return_rate=float(row["Total_Return_Rate"]),
                                                   index_fee=float(row["Index_Fee"]))
             yield total_return_index
+
+
+def get_allocation_bands(filename: str) -> AllocationBands:
+    """
+    Load the strategic asset allocation band file. Each row sets the band of one asset class or
+    one sector, in the columns Group_Type, Group, Min_Weight and Max_Weight:
+
+    - Group_Type is Asset_Class or Sector;
+    - Group is an AssetClass value (Equity, Corporate_Bond, Government_Bond, Total_Return_Index)
+      for an Asset_Class row and a Sector value, such as Health Care, for a Sector row, spelled
+      exactly; spaces around either are ignored;
+    - Min_Weight and Max_Weight are shares of the invested assets, cash excluded: 0.25 is 25%.
+
+    A group with no row has no band. A file with only the header row sets no band, and the run
+    then trades as it did before bands existed.
+
+    Parameters
+    ----------
+    filename: string
+        Relative path to the allocation band file
+
+    Returns
+    -------
+    AllocationBands
+        The bands of the run
+
+    Raises
+    ------
+    ValueError
+        If a column is missing, a row's Group_Type or Group is not one of the allowed values, a
+        weight is not a number, or the bands break a check of AllocationBand or AllocationBands
+        (a weight outside 0 to 1, a minimum above its maximum, two bands on one group, or bands
+        that no portfolio could meet at once)
+    """
+    columns = ["Group_Type", "Group", "Min_Weight", "Max_Weight"]
+    bands: List[AllocationBand] = []
+    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
+        reader = csv.DictReader(csv_file)
+        missing = [column for column in columns if column not in (reader.fieldnames or [])]
+        if missing:
+            raise ValueError(f"{filename} has no {', '.join(missing)} column; the columns are {', '.join(columns)}")
+        for row in reader:
+            group_type = (row["Group_Type"] or "").strip()
+            value = (row["Group"] or "").strip()
+            group: AllocationGroup
+            if group_type == "Asset_Class":
+                try:
+                    group = AssetClass(value)
+                except ValueError:
+                    allowed = ", ".join(asset_class.value for asset_class in AssetClass)
+                    raise ValueError(
+                        f"{filename} has a band on asset class {value!r}, which is not one of: {allowed}"
+                    ) from None
+            elif group_type == "Sector":
+                try:
+                    group = Sector(value)
+                except ValueError:
+                    allowed = ", ".join(sector.value for sector in Sector)
+                    raise ValueError(
+                        f"{filename} has a band on sector {value!r}, which is not one of: {allowed}"
+                    ) from None
+            else:
+                raise ValueError(
+                    f"{filename} has Group_Type {group_type!r} for {value!r}; it must be Asset_Class or Sector"
+                )
+            try:
+                min_weight = float(row["Min_Weight"])
+                max_weight = float(row["Max_Weight"])
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"{filename} has a weight that is not a number in the band on {value}: "
+                    f"Min_Weight {row['Min_Weight']!r}, Max_Weight {row['Max_Weight']!r}"
+                ) from None
+            bands.append(AllocationBand(group, min_weight, max_weight))
+    return AllocationBands(bands)
 
 
 def get_equity_share(filename: str) -> Iterator[EquityShare]:

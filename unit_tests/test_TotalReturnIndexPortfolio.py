@@ -45,6 +45,21 @@ def test_add_keys_each_index_by_its_asset_id(financials: TotalReturnIndex, utili
     assert portfolio.indices == {"XXIX00000029": financials, "XXIX00000045": utilities}
 
 
+def test_sectors_lists_every_index_in_dataframe_order(financials: TotalReturnIndex, utilities: TotalReturnIndex) -> None:
+    portfolio = TotalReturnIndexPortfolio(indices_by_asset_id([financials, utilities]))
+
+    sectors = portfolio.sectors()
+
+    assert list(sectors.items()) == [("XXIX00000029", Sector.FINANCIALS), ("XXIX00000045", Sector.UTILITIES)]
+    # The same ids, in the same order, as the rows of the portfolio's DataFrames
+    _, _, units = portfolio.init_index_portfolio_to_dataframe(T0)
+    assert list(sectors) == list(units.index)
+
+
+def test_sectors_of_an_empty_portfolio() -> None:
+    assert TotalReturnIndexPortfolio().sectors() == {}
+
+
 def test_init_index_portfolio_to_dataframe(financials: TotalReturnIndex, utilities: TotalReturnIndex) -> None:
     portfolio = TotalReturnIndexPortfolio(indices_by_asset_id([financials, utilities]))
 

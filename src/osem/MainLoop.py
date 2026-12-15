@@ -2,11 +2,14 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 import datetime
+import math
 import datetime as dt
 import random
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, cast
+from typing import Dict, Iterable, List, Optional, Sequence, cast
 from dateutil.relativedelta import relativedelta
+from osem.AllocationClasses import AllocationBand, AllocationBands, AllocationGroup, AssetClass
+from osem.SectorClass import Sector
 from osem.SocietyClass import Society
 from osem.LiabilityClasses import Liability
 from osem.UnitLinkedClasses import PolicyExit, UnitLinkedFund, UnitLinkedPolicy
@@ -158,6 +161,39 @@ def create_liabilities_df(liabilities: Liability) -> pd.DataFrame:
     cash_flows.index = [liabilities.liability_id]
     return cash_flows
 
+def check_unique_asset_ids(asset_ids_by_class: Dict[str, Iterable[str]]) -> None:
+    """
+    Check that no asset id is used by more than one asset class. Each asset class has its own
+    DataFrames, but an asset id names one position across the whole portfolio, and the sector
+    of a position is looked up by its asset id alone. A repeated id within one asset class is
+    not reported here: the loader of that class checks for it.
+
+    Parameters
+    ----------
+    asset_ids_by_class: Dict[str, Iterable[str]]
+        The asset ids of each asset class, keyed by the name of the class shown in the error
+        message. Ex. asset_ids_by_class = {"equity": eq_input, "bond": bond_input}
+
+    Returns
+    -------
+    None
+
+    Raises
+    ------
+    ValueError
+        If an asset id is used by more than one asset class. The message lists every such id
+        with the classes that use it.
+    """
+    classes_by_id: Dict[str, List[str]] = {}
+    for class_name, asset_ids in asset_ids_by_class.items():
+        for asset_id in set(asset_ids):
+            classes_by_id.setdefault(asset_id, []).append(class_name)
+
+    shared_ids = sorted(asset_id for asset_id, class_names in classes_by_id.items() if len(class_names) > 1)
+    if shared_ids:
+        details = "; ".join(f"{asset_id} ({', '.join(classes_by_id[asset_id])})" for asset_id in shared_ids)
+        raise ValueError(f"Asset ids used by more than one asset class: {details}")
+
 @dataclass(frozen=True)
 class Holdings:
     """
@@ -222,6 +258,58 @@ def portfolio_market_value(asset_classes: Sequence[Holdings], as_of: dt.date) ->
     for asset_class in asset_classes:
         total += holdings_market_value(asset_class.price, asset_class.units, as_of)
     return total
+
+def sector_market_values(
+    asset_classes: Sequence[Holdings], asset_sectors: Dict[str, Sector], as_of: dt.date
+) -> Dict[Sector, float]:
+    """
+    Calculate the market value of each sector at a given date. Within each asset class, the
+    positions of a sector are valued with holdings_market_value, and the values of the asset
+    classes are added up in the order given.
+
+    The values add up to portfolio_market_value of the same asset classes, apart from float
+    rounding. Only government bonds have Sector.GOVERNMENT, so the Government value is exactly
+    the market value of the government bonds.
+
+    Parameters
+    ----------
+    asset_classes : Sequence[Holdings]
+        The price and units tables of each asset class in the portfolio, as for
+        portfolio_market_value.
+    asset_sectors : Dict[str, Sector]
+        The sector of every position, keyed by asset_id, such as the sectors() of the equity,
+        bond and index portfolios merged into one dict. Ids that are not in the tables are
+        ignored.
+    as_of : dt.date
+        Valuation date (column name in the price and units DataFrames).
+
+    Returns
+    -------
+    Dict[Sector, float]
+        The market value of each sector at as_of, keyed by every Sector member in reporting
+        order; 0.0 for a sector with no position.
+
+    Raises
+    ------
+    ValueError
+        If a row of a units table has an asset_id that has no sector in asset_sectors.
+    """
+    values: Dict[Sector, float] = {sector: 0.0 for sector in Sector}
+    for asset_class in asset_classes:
+        asset_ids = cast(List[str], asset_class.units.index.tolist())
+        missing_ids = [asset_id for asset_id in asset_ids if asset_id not in asset_sectors]
+        if missing_ids:
+            raise ValueError(f"No sector for asset ids: {', '.join(map(str, missing_ids))}")
+
+        for sector in Sector:
+            # In the order of the units table. The government bonds are then added up in the same
+            # order as for Government bond market value in main.py, which makes the two equal
+            sector_ids = [asset_id for asset_id in asset_ids if asset_sectors[asset_id] is sector]
+            if sector_ids:
+                values[sector] += holdings_market_value(
+                    asset_class.price.loc[sector_ids], asset_class.units.loc[sector_ids], as_of
+                )
+    return values
 
 def grow_prices(
     price: pd.DataFrame,
@@ -496,6 +584,358 @@ def trade(current_date: dt.date, bank_account: pd.DataFrame, asset_classes: Sequ
         pass
 
     return [asset_class.units for asset_class in asset_classes], bank_account
+
+
+BAND_TOLERANCE = 1e-9
+"""Weights within this distance of a band edge count as inside the band (rounding noise)."""
+
+MAX_BAND_ITERATIONS = 20000
+"""Most rounds of nearest_banded_values. Bands that can be met take from 1 to a few thousand."""
+
+BAND_CONVERGENCE = 1e-13
+"""nearest_banded_values stops once no value moved by more than this share of the total in a round."""
+
+
+@dataclass(frozen=True)
+class BandRebalance:
+    """
+    What rebalance_to_bands did on one date.
+
+    Parameters
+    ----------
+    units : List[pd.DataFrame]
+        The updated units table of each asset class, in the order given.
+    bank_account : pd.DataFrame
+        The bank account, changed only by float rounding (the rebalancing is cash-neutral).
+    sales : float
+        Market value sold to bring the weights back inside their bands; the same amount was
+        bought, apart from float rounding. 0.0 if no band was breached.
+    breaches : List[AllocationBand]
+        The bands still breached after rebalancing, which it could not reach on this date.
+    """
+    units: List[pd.DataFrame]
+    bank_account: pd.DataFrame
+    sales: float
+    breaches: List[AllocationBand]
+
+
+@dataclass(frozen=True)
+class BandedPartition:
+    """
+    One way of splitting the cells of nearest_banded_values into groups, such as by asset class,
+    with the band of each group as amounts rather than weights.
+
+    Parameters
+    ----------
+    groups : npt.NDArray[np.int64]
+        The group of each cell, numbered from 0.
+    lower : npt.NDArray[np.float64]
+        The lowest total of each group: its minimum weight times the portfolio total.
+    upper : npt.NDArray[np.float64]
+        The highest total of each group: its maximum weight times the portfolio total.
+    """
+    groups: npt.NDArray[np.int64]
+    lower: npt.NDArray[np.float64]
+    upper: npt.NDArray[np.float64]
+
+
+def _project_on_partition(
+    values: npt.NDArray[np.float64], sizes: npt.NDArray[np.float64], partition: BandedPartition, total: float
+) -> npt.NDArray[np.float64]:
+    """
+    Nearest values to the given ones, adding up to total, whose group totals are inside the
+    bands of one partition. Distance is the sum of each squared change divided by the cell's
+    size, so every cell of a group changes by the same share of its size: the group is scaled.
+
+    The share of group g is mu_g = clip(lam, (lower_g - Y_g) / S_g, (upper_g - Y_g) / S_g),
+    where Y_g and S_g are the group's value and size and lam is the one number that makes the
+    totals add up. The sum is piecewise linear and increasing in lam, so lam is found exactly
+    between two of the clip points.
+
+    Parameters
+    ----------
+    values : npt.NDArray[np.float64]
+        Value of each cell to start from.
+    sizes : npt.NDArray[np.float64]
+        Market value of each cell before rebalancing, all above 0.
+    partition : BandedPartition
+        The groups of the cells and their bands.
+    total : float
+        The total the new values must add up to.
+
+    Returns
+    -------
+    npt.NDArray[np.float64]
+        The new value of each cell.
+    """
+    group_count = len(partition.lower)
+    group_values = np.bincount(partition.groups, weights=values, minlength=group_count)
+    group_sizes = np.bincount(partition.groups, weights=sizes, minlength=group_count)
+    low_share = (partition.lower - group_values) / group_sizes
+    high_share = (partition.upper - group_values) / group_sizes
+
+    clip_points: npt.NDArray[np.float64] = np.unique(np.concatenate([low_share, high_share]))
+    totals: npt.NDArray[np.float64] = np.array(
+        [float(np.sum(group_values + group_sizes * np.clip(point, low_share, high_share))) for point in clip_points],
+        dtype=np.float64,
+    )
+    if total <= totals[0]:
+        lam = float(clip_points[0])
+    elif total >= totals[-1]:
+        lam = float(clip_points[-1])
+    else:
+        i = int(np.searchsorted(totals, total))  # totals[i - 1] < total <= totals[i]
+        step = totals[i] - totals[i - 1]
+        lam = float(clip_points[i - 1] + (total - totals[i - 1]) * (clip_points[i] - clip_points[i - 1]) / step)
+    shares: npt.NDArray[np.float64] = np.clip(lam, low_share, high_share)
+    return values + sizes * shares[partition.groups]
+
+
+def nearest_banded_values(
+    sizes: npt.NDArray[np.float64], partitions: Sequence[BandedPartition]
+) -> npt.NDArray[np.float64]:
+    """
+    Find the new market value of each cell that puts every group of every partition inside its
+    band, keeps the total, holds no negative value and trades as little as possible. Trading is
+    measured as the sum over the cells of (change)^2 / (market value before), so:
+
+    - a group that breaches its band is traded back to the band edge, not beyond;
+    - when one band alone is breached, every other group is scaled by the same percentage to
+      pay for it, as trade() does with cash;
+    - when an asset class band and a sector band pull on the same cells, the trades are shared
+      between the cells so that each moves as little as it can, relative to its size.
+
+    The constraints are three convex sets (the bands of the first partition with the total, the
+    same for the second, and no negative values), and Dykstra's alternating projection
+    algorithm finds the nearest point in all three at once: it projects on each in turn,
+    carrying a correction for each set, which plain alternating projection lacks and needs to
+    reach the nearest point rather than just some point. Each projection is exact
+    (_project_on_partition, and clipping at 0). It stops when a round moves no value by more
+    than BAND_CONVERGENCE of the total, or after MAX_BAND_ITERATIONS rounds; bands that cannot
+    all be met then end up breached, and the values are scaled to keep the total.
+
+    Parameters
+    ----------
+    sizes : npt.NDArray[np.float64]
+        Market value of each cell before rebalancing, all above 0.
+    partitions : Sequence[BandedPartition]
+        The ways the cells are grouped, each with the bands of its groups.
+
+    Returns
+    -------
+    npt.NDArray[np.float64]
+        The new market value of each cell, adding up to the same total.
+    """
+    total = float(np.sum(sizes))
+    values: npt.NDArray[np.float64] = np.array(sizes, dtype=np.float64)
+    corrections: List[npt.NDArray[np.float64]] = [np.zeros_like(sizes) for _ in range(len(partitions) + 1)]
+    for _ in range(MAX_BAND_ITERATIONS):
+        previous = values
+        for k, partition in enumerate(partitions):
+            projected = _project_on_partition(values + corrections[k], sizes, partition, total)
+            corrections[k] = values + corrections[k] - projected
+            values = projected
+        projected = np.maximum(values + corrections[-1], 0.0, dtype=np.float64)
+        corrections[-1] = values + corrections[-1] - projected
+        values = projected
+        if float(np.max(np.abs(values - previous))) <= BAND_CONVERGENCE * total:
+            break
+    # Exact already when the bands can be met; when they cannot, the last step may have lost some
+    # of the total, which is spread back pro rata
+    return values * (total / float(np.sum(values)))
+
+
+def rebalance_to_bands(
+    current_date: dt.date,
+    bank_account: pd.DataFrame,
+    asset_classes: Sequence[Holdings],
+    position_asset_classes: Dict[str, AssetClass],
+    asset_sectors: Dict[str, Sector],
+    bands: AllocationBands,
+) -> BandRebalance:
+    """
+    Bring the weight of every asset class and every sector that has a band back inside it, by
+    selling what is above its maximum and buying what is below its minimum with the proceeds.
+    main.py calls it right after trade(), on every date.
+
+    Every position is in one asset class and one sector, so the positions fall into cells, such
+    as the corporate bonds in Financials. nearest_banded_values finds the new value of each
+    cell, and every position in a cell is scaled by the same percentage. Nothing is traded when
+    every weight is already inside its band.
+
+    The rebalancing is cash-neutral: what is sold pays for what is bought, and the bank account
+    takes only the float rounding, as in trade(). A group with no position left cannot be
+    bought, so a minimum on it stays breached; it and any other band that cannot be met are
+    returned in breaches.
+
+    Parameters
+    ----------
+    current_date : date
+        The modelling date for this step.
+    bank_account : DataFrame
+        Cash balance at each modelling date (single row).
+    asset_classes : Sequence[Holdings]
+        The price and units tables of each asset class that is held, as for trade(). The units
+        at current_date are updated in these tables.
+    position_asset_classes : Dict[str, AssetClass]
+        The AssetClass of every position, keyed by asset_id.
+    asset_sectors : Dict[str, Sector]
+        The Sector of every position, keyed by asset_id.
+    bands : AllocationBands
+        The bands to meet. With no bands, nothing is traded.
+
+    Returns
+    -------
+    BandRebalance
+        The units tables in the order given, the bank account, the market value sold and the
+        bands still breached.
+
+    Raises
+    ------
+    ValueError
+        If a row of a units table has an asset_id with no asset class or no sector.
+    """
+    unchanged = BandRebalance([asset_class.units for asset_class in asset_classes], bank_account, 0.0, [])
+    if bands.is_empty():
+        return unchanged
+    breaches = allocation_band_breaches(asset_classes, position_asset_classes, asset_sectors, bands, current_date)
+    if not breaches:
+        return unchanged
+
+    # The market value of each cell, in the order the cells are first met
+    cell_values: Dict[tuple[AssetClass, Sector], float] = {}
+    for asset_class in asset_classes:
+        position_value = asset_class.units[current_date] * asset_class.price[current_date]
+        for asset_id in cast(List[str], asset_class.units.index.tolist()):
+            cell = (position_asset_classes[asset_id], asset_sectors[asset_id])
+            cell_values[cell] = cell_values.get(cell, 0.0) + float(position_value.loc[asset_id])
+    # A cell worth nothing has nothing to scale, so it stays at 0 and is left out
+    cells = [cell for cell, value in cell_values.items() if value > 0]
+    sizes = np.array([cell_values[cell] for cell in cells], dtype=np.float64)
+    total_market_value = portfolio_market_value(asset_classes, current_date)
+
+    partitions: List[BandedPartition] = []
+    for position, partition_bands in (
+        (0, cast(Dict[AllocationGroup, AllocationBand], bands.asset_class_bands)),
+        (1, cast(Dict[AllocationGroup, AllocationBand], bands.sector_bands)),
+    ):
+        if not partition_bands:
+            continue
+        group_list: List[AllocationGroup] = []
+        for cell in cells:
+            if cell[position] not in group_list:
+                group_list.append(cell[position])
+        lower = [partition_bands[group].min_weight if group in partition_bands else 0.0 for group in group_list]
+        upper = [partition_bands[group].max_weight if group in partition_bands else 1.0 for group in group_list]
+        partitions.append(
+            BandedPartition(
+                groups=np.array([group_list.index(cell[position]) for cell in cells], dtype=np.int64),
+                lower=np.array(lower, dtype=np.float64) * float(np.sum(sizes)),
+                upper=np.array(upper, dtype=np.float64) * float(np.sum(sizes)),
+            )
+        )
+
+    new_values = nearest_banded_values(sizes, partitions)
+    factors = {cell: float(new_value / size) for cell, new_value, size in zip(cells, new_values, sizes)}
+    sales = math.fsum(float(size - new_value) for new_value, size in zip(new_values, sizes) if new_value < size)
+
+    for asset_class in asset_classes:
+        cell_factors = pd.Series(
+            [
+                factors.get((position_asset_classes[asset_id], asset_sectors[asset_id]), 1.0)
+                for asset_id in cast(List[str], asset_class.units.index.tolist())
+            ],
+            index=asset_class.units.index,
+            dtype=np.float64,
+        )
+        asset_class.units[current_date] = asset_class.units[current_date] * cell_factors
+    # Cash-neutral: the bank account only takes the float rounding of the scaling
+    bank_account[current_date] += total_market_value - portfolio_market_value(asset_classes, current_date)
+
+    breaches = allocation_band_breaches(asset_classes, position_asset_classes, asset_sectors, bands, current_date)
+    return BandRebalance([asset_class.units for asset_class in asset_classes], bank_account, sales, breaches)
+
+
+def asset_class_market_values(
+    asset_classes: Sequence[Holdings], position_asset_classes: Dict[str, AssetClass], as_of: dt.date
+) -> Dict[AssetClass, float]:
+    """
+    Calculate the market value of each AssetClass at a given date, as sector_market_values does
+    for sectors.
+
+    Parameters
+    ----------
+    asset_classes : Sequence[Holdings]
+        The price and units tables of each asset class in the portfolio.
+    position_asset_classes : Dict[str, AssetClass]
+        The AssetClass of every position, keyed by asset_id.
+    as_of : dt.date
+        Valuation date (column name in the price and units DataFrames).
+
+    Returns
+    -------
+    Dict[AssetClass, float]
+        The market value of each AssetClass at as_of, keyed by every member in reporting order;
+        0.0 for one with no position.
+
+    Raises
+    ------
+    ValueError
+        If a row of a units table has an asset_id that has no asset class.
+    """
+    values: Dict[AssetClass, float] = {group: 0.0 for group in AssetClass}
+    for holdings in asset_classes:
+        asset_ids = cast(List[str], holdings.units.index.tolist())
+        missing_ids = [asset_id for asset_id in asset_ids if asset_id not in position_asset_classes]
+        if missing_ids:
+            raise ValueError(f"No asset class for asset ids: {', '.join(map(str, missing_ids))}")
+        for group in AssetClass:
+            group_ids = [asset_id for asset_id in asset_ids if position_asset_classes[asset_id] is group]
+            if group_ids:
+                values[group] += holdings_market_value(holdings.price.loc[group_ids], holdings.units.loc[group_ids], as_of)
+    return values
+
+
+def allocation_band_breaches(
+    asset_classes: Sequence[Holdings],
+    position_asset_classes: Dict[str, AssetClass],
+    asset_sectors: Dict[str, Sector],
+    bands: AllocationBands,
+    as_of: dt.date,
+) -> List[AllocationBand]:
+    """
+    List the bands whose group has a weight outside the band at a given date. The weights are
+    shares of portfolio_market_value, cash excluded. With no invested assets, nothing is breached.
+
+    Parameters
+    ----------
+    asset_classes : Sequence[Holdings]
+        The price and units tables of each asset class in the portfolio.
+    position_asset_classes : Dict[str, AssetClass]
+        The AssetClass of every position, keyed by asset_id.
+    asset_sectors : Dict[str, Sector]
+        The Sector of every position, keyed by asset_id.
+    bands : AllocationBands
+        The bands to check.
+    as_of : dt.date
+        Valuation date (column name in the price and units DataFrames).
+
+    Returns
+    -------
+    List[AllocationBand]
+        The breached bands, in the order of bands.bands().
+    """
+    if bands.is_empty():
+        return []
+    total = portfolio_market_value(asset_classes, as_of)
+    if not total > 0:
+        return []
+    weights: Dict[AllocationGroup, float] = {}
+    for group, value in asset_class_market_values(asset_classes, position_asset_classes, as_of).items():
+        weights[group] = value / total
+    for group, value in sector_market_values(asset_classes, asset_sectors, as_of).items():
+        weights[group] = value / total
+    return [band for band in bands.bands() if not band.contains(weights[band.group], BAND_TOLERANCE)]
 
 
 def capitalize_policies(

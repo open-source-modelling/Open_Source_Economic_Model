@@ -10,7 +10,9 @@ from typing import Any
 
 import osem.main
 import osem.ReportClass
+from osem.AllocationClasses import AllocationBand, AllocationBands, AssetClass
 from osem.ReportClass import build_report_data, create_report, reconcile_results, render_report
+from osem.SectorClass import Sector, sector_column
  
 
 
@@ -18,6 +20,7 @@ FIXTURE = Path(__file__).resolve().parent / "fixed_settings"
 FIXTURE_INPUT = Path("unit_tests", "fixed_settings", "Input")  # As the fixture ALM.ini names it
 DATES = ["2023-04-29", "2024-04-29", "2025-04-29"]
 NO_VALUE = float("nan")
+NO_BANDS = AllocationBands()
 
 
 def _common_columns() -> dict[str, list[float]]:
@@ -30,7 +33,14 @@ def _common_columns() -> dict[str, list[float]]:
         "Notional cash flow": [NO_VALUE, 0.0, 50.0],
         "End cash": [100.0, 0.0, 0.0],
         "UL policies in force": [0.0, 0.0, 0.0],
+        "Band rebalancing sales": [NO_VALUE, 0.0, 0.0],
+        "Allocation bands breached": [0.0, 0.0, 0.0],
     }
+
+
+def _sector_columns(values: dict[Sector, list[float]]) -> dict[str, list[float]]:
+    # One column for every sector, as main.py writes them; a sector not given holds nothing
+    return {sector_column(sector): values.get(sector, [0.0, 0.0, 0.0]) for sector in Sector}
 
 
 @pytest.fixture
@@ -47,6 +57,13 @@ def cashflow_results() -> pd.DataFrame:
         "Liability cash flow": [NO_VALUE, -15.0, 0.0],
         "Remaining liability payments": [15.0, 0.0, 0.0],
         "UL reserve": [NO_VALUE] * 3,
+        # Adding up to End market value, with Government equal to the government bonds
+        **_sector_columns({
+            Sector.FINANCIALS: [400.0, 420.0, 600.0],
+            Sector.GOVERNMENT: [200.0, 300.0, 70.0],
+            Sector.HEALTH_CARE: [50.0, 30.0, 0.0],
+            Sector.TECHNOLOGY: [250.0, 270.0, 400.0],
+        }),
     }, index=DATES)
 
 
@@ -73,6 +90,11 @@ def unit_linked_results() -> pd.DataFrame:
         "UL mortality cash flow": [NO_VALUE, 0.0, -280.5],
         "UL lapse cash flow": [NO_VALUE, -50.0, 0.0],
         "Company account": [0.0, 4.0, 6.5],
+        **_sector_columns({
+            Sector.FINANCIALS: [500.0, 495.0, 469.5],
+            Sector.GOVERNMENT: [100.0, 200.0, 0.0],
+            Sector.UTILITIES: [300.0, 300.0, 300.0],
+        }),
     }, index=DATES)
 
 
@@ -87,6 +109,11 @@ def policy_history() -> pd.DataFrame:
     ])
 
 
+def _save_no_bands(folder: Path) -> None:
+    # main.py always saves the bands next to the results, as a header only when there are none
+    NO_BANDS.to_frame().to_csv(folder / "Allocation_Bands.csv", index=False)
+
+
 def _report_data(html: str) -> dict[str, Any]:
     return json.loads(html.split("const D = ", 1)[1].split(";\n", 1)[0].replace("<\\/", "</"))
 
@@ -96,7 +123,7 @@ def _checks_by_name(checks: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 
 def test_build_report_data_cashflow(cashflow_results: pd.DataFrame)-> None:
-    data = build_report_data(cashflow_results, pd.DataFrame())
+    data = build_report_data(cashflow_results, pd.DataFrame(), NO_BANDS)
 
     assert data["mode"] == "cashflow"
     assert data["years"] == [2023, 2024, 2025]
@@ -109,48 +136,48 @@ def test_build_report_data_cashflow(cashflow_results: pd.DataFrame)-> None:
 
 
 def test_bonds_are_split_into_corporate_and_government(cashflow_results: pd.DataFrame)-> None:
-    data = build_report_data(cashflow_results, pd.DataFrame())
+    data = build_report_data(cashflow_results, pd.DataFrame(), NO_BANDS)
     assert data["government_bond"] == [200.0, 300.0, 70.0]
     assert data["corporate_bond"] == [300.0, 270.0, 0.0]
 
 
 def test_indices_are_a_series_of_their_own(cashflow_results: pd.DataFrame)-> None:
-    data = build_report_data(cashflow_results, pd.DataFrame())
+    data = build_report_data(cashflow_results, pd.DataFrame(), NO_BANDS)
     assert data["index"] == [50.0, 30.0, 40.0]
     assert data["equity"] == [350.0, 420.0, 960.0]
 
 
 def test_price_change_adds_back_bond_redemption(cashflow_results: pd.DataFrame)-> None:
-    data = build_report_data(cashflow_results, pd.DataFrame())
+    data = build_report_data(cashflow_results, pd.DataFrame(), NO_BANDS)
     price_change = next(flow for flow in data["flows"] if flow["label"] == "Price change")
     assert price_change["values"] == [None, 20.0, 30.0]
 
 
 def test_annualised_return_compounds(cashflow_results: pd.DataFrame)-> None:
     cashflow_results["Portfolio return"] = [NO_VALUE, 0.10, 0.21]
-    data = build_report_data(cashflow_results, pd.DataFrame())
+    data = build_report_data(cashflow_results, pd.DataFrame(), NO_BANDS)
     assert data["annualised_return"] == pytest.approx((1.10 * 1.21) ** 0.5 - 1.0)
 
 
 def test_annualised_return_is_none_when_a_return_is_missing(cashflow_results: pd.DataFrame)-> None:
     cashflow_results["Portfolio return"] = [NO_VALUE, NO_VALUE, 0.05]
-    assert build_report_data(cashflow_results, pd.DataFrame())["annualised_return"] is None
+    assert build_report_data(cashflow_results, pd.DataFrame(), NO_BANDS)["annualised_return"] is None
 
 
 def test_payment_positions_cashflow(cashflow_results: pd.DataFrame)-> None:
-    data = build_report_data(cashflow_results, pd.DataFrame())
+    data = build_report_data(cashflow_results, pd.DataFrame(), NO_BANDS)
     assert data["largest_payment_index"] == 1
     assert data["last_payment_index"] == 1
 
 
 def test_payment_positions_default_to_end_of_run_without_payments(cashflow_results: pd.DataFrame)-> None:
     cashflow_results["Liability cash flow"] = [NO_VALUE, 0.0, 0.0]
-    data = build_report_data(cashflow_results, pd.DataFrame())
+    data = build_report_data(cashflow_results, pd.DataFrame(), NO_BANDS)
     assert data["last_payment_index"] == 2
 
 
 def test_build_report_data_unit_linked(unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame)-> None:
-    data = build_report_data(unit_linked_results, policy_history)
+    data = build_report_data(unit_linked_results, policy_history, NO_BANDS)
 
     assert data["mode"] == "unit_linked"
     assert data["paid_out"] == 330.5
@@ -161,7 +188,7 @@ def test_build_report_data_unit_linked(unit_linked_results:pd.DataFrame, policy_
 
 
 def test_policies_keep_their_path_after_exit(unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame)-> None:
-    policies = build_report_data(unit_linked_results, policy_history)["policies"]
+    policies = build_report_data(unit_linked_results, policy_history, NO_BANDS)["policies"]
 
     assert [policy["id"] for policy in policies] == [1, 2]
     assert policies[0]["guaranteed"] is False
@@ -179,7 +206,7 @@ def test_report_draws_only_the_largest_policies(unit_linked_results:pd.DataFrame
         {"Date": DATES[1], "Policy_ID": 3, "Is_Guaranteed": False, "Closing_MV": 260.0, "Exit_Type": "", "Amount_Paid": 0.0},
         {"Date": DATES[2], "Policy_ID": 3, "Is_Guaranteed": False, "Closing_MV": 270.0, "Exit_Type": "", "Amount_Paid": 0.0},
     ])
-    data = build_report_data(unit_linked_results, pd.concat([policy_history, extra], ignore_index=True))
+    data = build_report_data(unit_linked_results, pd.concat([policy_history, extra], ignore_index=True), NO_BANDS)
 
     assert [policy["id"] for policy in data["policies"]] == [1, 3]
     assert data["policies"][1]["values"] == [250.0, 260.0, 270.0]
@@ -187,15 +214,17 @@ def test_report_draws_only_the_largest_policies(unit_linked_results:pd.DataFrame
 
 
 def test_reconciliation_passes_on_consistent_results(cashflow_results:pd.DataFrame, unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame)-> None:
-    assert all(check["passed"] for check in reconcile_results(cashflow_results, pd.DataFrame()))
-    checks = reconcile_results(unit_linked_results, policy_history)
+    checks = reconcile_results(cashflow_results, pd.DataFrame(), NO_BANDS)
     assert len(checks) == 7
+    assert all(check["passed"] for check in checks)
+    checks = reconcile_results(unit_linked_results, policy_history, NO_BANDS)
+    assert len(checks) == 10
     assert all(check["passed"] for check in checks)
 
 
 def test_reconciliation_catches_bond_types_not_adding_up(cashflow_results:pd.DataFrame)-> None:
     cashflow_results.loc[DATES[1], "Corporate bond market value"] = 280.0
-    checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame()))
+    checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame(), NO_BANDS))
     assert not checks["Corporate and government bonds add up to bond market value"]["passed"]
     assert checks["Government bonds are part of bond market value"]["passed"]
 
@@ -204,14 +233,14 @@ def test_reconciliation_catches_bond_types_not_adding_up(cashflow_results:pd.Dat
 def test_reconciliation_catches_government_bonds_outside_bond_value(cashflow_results:pd.DataFrame, value:float)-> None:
     # 600 is more than the 570 of bonds held on that date, and a holding cannot be negative
     cashflow_results.loc[DATES[1], "Government bond market value"] = value
-    checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame()))
+    checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame(), NO_BANDS))
     assert not checks["Government bonds are part of bond market value"]["passed"]
     assert checks["Equities, bonds and indices add up to market value"]["passed"]
 
 
 def test_reconciliation_catches_a_wrong_closing_balance(cashflow_results:pd.DataFrame)-> None:
     cashflow_results.loc[DATES[2], "End market value"] = 1071.0
-    checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame()))
+    checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame(), NO_BANDS))
     assert not checks["Asset movements add up to closing assets"]["passed"]
     assert not checks["Equities, bonds and indices add up to market value"]["passed"]
 
@@ -219,14 +248,53 @@ def test_reconciliation_catches_a_wrong_closing_balance(cashflow_results:pd.Data
 def test_reconciliation_catches_indices_left_out_of_market_value(cashflow_results:pd.DataFrame)-> None:
     # As if main.py valued the indices but did not count them in the end market value
     cashflow_results.loc[DATES[1], "Index market value"] = 31.0
-    checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame()))
+    checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame(), NO_BANDS))
     assert not checks["Equities, bonds and indices add up to market value"]["passed"]
     assert checks["Asset movements add up to closing assets"]["passed"]
 
 
+@pytest.mark.parametrize("value", [421.0, NO_VALUE])
+def test_reconciliation_catches_sectors_not_adding_up(cashflow_results:pd.DataFrame, value: float)-> None:
+    # As if a position were left out of its sector, or its sector could not be valued
+    cashflow_results.loc[DATES[1], sector_column(Sector.FINANCIALS)] = value
+    checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame(), NO_BANDS))
+    assert not checks["Sectors add up to market value"]["passed"]
+    assert checks["Government sector equals government bonds"]["passed"]
+
+
+def test_reconciliation_catches_government_sector_not_matching_government_bonds(cashflow_results:pd.DataFrame)-> None:
+    # As if a government bond were counted in another sector: the sectors still add up
+    cashflow_results.loc[DATES[1], sector_column(Sector.GOVERNMENT)] = 290.0
+    cashflow_results.loc[DATES[1], sector_column(Sector.FINANCIALS)] = 430.0
+    checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame(), NO_BANDS))
+    assert not checks["Government sector equals government bonds"]["passed"]
+    assert checks["Sectors add up to market value"]["passed"]
+
+
+def test_sector_weights_are_shares_of_market_value(cashflow_results:pd.DataFrame)-> None:
+    sectors = build_report_data(cashflow_results, pd.DataFrame(), NO_BANDS)["sectors"]
+
+    # Largest weight at the end first; the ten sectors that hold nothing on both dates are left out
+    assert [sector["name"] for sector in sectors] == ["Financials", "Technology", "Government", "Health Care"]
+    assert sectors[0] == {"name": "Financials", "start": round(400.0 / 900.0, 6), "end": round(600.0 / 1070.0, 6)}
+    # Sold by the end, so still listed, with no weight left
+    assert sectors[3] == {"name": "Health Care", "start": round(50.0 / 900.0, 6), "end": 0.0}
+
+
+def test_sector_weights_are_missing_when_nothing_is_invested(cashflow_results:pd.DataFrame)-> None:
+    # As at the end of a run that had to sell every position
+    cashflow_results.loc[DATES[2], [sector_column(sector) for sector in Sector] + ["End market value"]] = 0.0
+    sectors = build_report_data(cashflow_results, pd.DataFrame(), NO_BANDS)["sectors"]
+
+    # All without a weight at the end, so they stay in reporting order
+    assert [sector["name"] for sector in sectors] == ["Financials", "Government", "Health Care", "Technology"]
+    assert all(sector["end"] is None for sector in sectors)
+    assert sectors[0]["start"] == round(400.0 / 900.0, 6)
+
+
 def test_reconciliation_treats_a_missing_value_as_a_failure(cashflow_results:pd.DataFrame)-> None:
     cashflow_results.loc[DATES[1], "After growth market value"] = NO_VALUE
-    checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame()))
+    checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame(), NO_BANDS))
     check = checks["Asset movements add up to closing assets"]
     assert not check["passed"]
     assert check["max_error"] is None
@@ -239,12 +307,12 @@ def test_reconciliation_treats_a_missing_value_as_a_failure(cashflow_results:pd.
 ])
 def test_reconciliation_catches_unit_linked_breaks(unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame, column: str, value: float, failing_check: str)-> None:
     unit_linked_results.loc[DATES[1], column] = value
-    checks = _checks_by_name(reconcile_results(unit_linked_results, policy_history))
+    checks = _checks_by_name(reconcile_results(unit_linked_results, policy_history, NO_BANDS))
     assert not checks[failing_check]["passed"]
 
 
 def test_render_report_is_self_contained(unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame)-> None:
-    html = render_report(build_report_data(unit_linked_results, policy_history))
+    html = render_report(build_report_data(unit_linked_results, policy_history, NO_BANDS))
 
     assert "__REPORT_DATA__" not in html
     assert "__CHART_LIBRARY__" not in html
@@ -259,7 +327,7 @@ def test_render_report_rejects_nan()-> None:
 
 
 def test_render_report_cannot_be_closed_by_data(cashflow_results:pd.DataFrame)-> None:
-    data = build_report_data(cashflow_results, pd.DataFrame())
+    data = build_report_data(cashflow_results, pd.DataFrame(), NO_BANDS)
     data["dates"][0] = "</script>"
     html = render_report(data)
     assert '"</script>"' not in html
@@ -268,6 +336,7 @@ def test_render_report_cannot_be_closed_by_data(cashflow_results:pd.DataFrame)->
 
 def test_create_report_rebuilds_from_saved_files(tmp_path: Path, unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame)->None:
     unit_linked_results.to_csv(tmp_path / "Results.csv")
+    _save_no_bands(tmp_path)
     policy_history.to_csv(tmp_path / "UL_Policy_History.csv", index=False)
 
     report_path = create_report(str(tmp_path))
@@ -280,6 +349,7 @@ def test_create_report_rebuilds_from_saved_files(tmp_path: Path, unit_linked_res
 
 def test_create_report_ignores_older_history_in_cashflow_run(tmp_path: Path, cashflow_results:pd.DataFrame)-> None:
     cashflow_results.to_csv(tmp_path / "Results.csv")
+    _save_no_bands(tmp_path)
     (tmp_path / "UL_Policy_History.csv").write_text("left over from an earlier run", encoding="utf-8")
 
     report_path = create_report(str(tmp_path))
@@ -290,6 +360,7 @@ def test_create_report_ignores_older_history_in_cashflow_run(tmp_path: Path, cas
 def test_create_report_flags_failed_check_in_report(tmp_path: Path, cashflow_results:pd.DataFrame)-> None:
     cashflow_results.loc[DATES[2], "End market value"] = 1071.0
     cashflow_results.to_csv(tmp_path / "Results.csv")
+    _save_no_bands(tmp_path)
 
     data = _report_data(create_report(str(tmp_path)).read_text(encoding="utf-8"))
 
@@ -327,7 +398,14 @@ def test_main_writes_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod
     assert results["Equity market value"].notna().all()
     assert results["Bond market value"].notna().all()
     assert results["Index market value"].notna().all()
-    assert results.columns[-1] == "Index market value"
+    # The sector columns come after Index market value, in reporting order, and the band columns last
+    sector_columns = [sector_column(sector) for sector in Sector]
+    columns: list[str] = results.columns.tolist()
+    assert columns[-len(sector_columns) - 3:] == [
+        "Index market value", *sector_columns, "Band rebalancing sales", "Allocation bands breached"
+    ]
+    assert all(results[column].notna().all() for column in sector_columns)
+    assert data["sectors"]
 
 
 @pytest.mark.parametrize("mode", ["cashflow", "unit_linked"])
@@ -389,6 +467,19 @@ def test_main_rejects_an_index_that_reuses_an_equity_id(tmp_path: Path, monkeypa
         osem.main.main()
 
 
+def test_main_rejects_an_equity_that_reuses_a_bond_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)->None:
+    # An asset id names one position across all asset classes, so that its sector is unambiguous
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    bond_id = pd.read_csv(tmp_path / FIXTURE_INPUT / "Corporate_Bond_Portfolio.csv")["Asset_ID"].iloc[0]
+    equity_file = tmp_path / FIXTURE_INPUT / "Equity_Portfolio.csv"
+    lines = equity_file.read_text(encoding="utf-8-sig").splitlines()
+    lines[1] = bond_id + lines[1][lines[1].index(","):]
+    equity_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=f"{bond_id} \\(equity, bond\\)"):
+        osem.main.main()
+
+
 def test_main_runs_without_indices(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)->None:
     # The index file is required but may hold no positions: the column is then zero throughout
     _set_up_run(tmp_path, monkeypatch, "cashflow")
@@ -445,3 +536,123 @@ def test_main_stops_when_the_assets_run_out(tmp_path: Path, monkeypatch: pytest.
     assert 1 < len(results) < 11
     assert results["End market value"].iloc[-1] == pytest.approx(0.0)
     assert results["End cash"].iloc[-1] < 0
+
+
+# Bands the cashflow_results fixture meets on every date but the last, where equities hold
+# 960 / 1070 = 89.7% and Technology 400 / 1070 = 37.4%
+FIXTURE_BANDS = AllocationBands([
+    AllocationBand(AssetClass.EQUITY, 0.30, 0.60),
+    AllocationBand(Sector.TECHNOLOGY, 0.0, 0.30),
+])
+
+
+def test_band_table_shows_limits_weights_and_breached_years(cashflow_results: pd.DataFrame) -> None:
+    cashflow_results["Allocation bands breached"] = [0.0, 0.0, 2.0]
+
+    data = build_report_data(cashflow_results, pd.DataFrame(), FIXTURE_BANDS)
+
+    equity, technology = data["bands"]
+    assert (equity["name"], equity["type"], equity["min"], equity["max"]) == ("Equity", "Asset class", 0.30, 0.60)
+    assert equity["start"] == round(350.0 / 900.0, 6)
+    assert equity["end"] == round(960.0 / 1070.0, 6)
+    assert (equity["lowest"], equity["highest"]) == (round(420.0 / 1020.0, 6), round(960.0 / 1070.0, 6))
+    assert equity["breach_years"] == [2025]
+    assert (technology["name"], technology["type"], technology["breach_years"]) == ("Technology", "Sector", [2025])
+    assert all(check["passed"] for check in data["checks"])
+
+
+def test_band_breach_at_the_modelling_date_is_not_listed(cashflow_results: pd.DataFrame) -> None:
+    # The start is not rebalanced, so a breach there is shown by its weight only
+    bands = AllocationBands([AllocationBand(AssetClass.EQUITY, 0.40, 1.0)])
+    cashflow_results["Allocation bands breached"] = [1.0, 0.0, 0.0]
+
+    data = build_report_data(cashflow_results, pd.DataFrame(), bands)
+
+    assert data["bands"][0]["breach_years"] == []
+    assert all(check["passed"] for check in data["checks"])
+
+
+def test_reconciliation_catches_a_breach_count_that_does_not_match(cashflow_results: pd.DataFrame) -> None:
+    # The report finds two breaches on the last date, but Results.csv says none
+    checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame(), FIXTURE_BANDS))
+
+    assert not checks["Band breaches match the model's count"]["passed"]
+
+
+def test_create_report_reads_the_saved_bands(tmp_path: Path, cashflow_results: pd.DataFrame) -> None:
+    cashflow_results["Allocation bands breached"] = [0.0, 0.0, 2.0]
+    cashflow_results.to_csv(tmp_path / "Results.csv")
+    FIXTURE_BANDS.to_frame().to_csv(tmp_path / "Allocation_Bands.csv", index=False)
+
+    data = _report_data(create_report(str(tmp_path)).read_text(encoding="utf-8"))
+
+    assert [band["name"] for band in data["bands"]] == ["Equity", "Technology"]
+    assert all(check["passed"] for check in data["checks"])
+
+
+def test_report_without_bands_has_no_band_rows(cashflow_results: pd.DataFrame) -> None:
+    assert build_report_data(cashflow_results, pd.DataFrame(), NO_BANDS)["bands"] == []
+
+
+def _write_bands(tmp_path: Path, rows: list[str]) -> None:
+    (tmp_path / FIXTURE_INPUT / "Allocation_Bands.csv").write_text(
+        "Group_Type,Group,Min_Weight,Max_Weight\n" + "\n".join(rows) + "\n", encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize("mode", ["cashflow", "unit_linked"])
+def test_main_keeps_every_weight_inside_its_band(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    _set_up_run(tmp_path, monkeypatch, mode)
+    # Bands the fixture portfolio starts far outside of, on asset classes and sectors at once
+    _write_bands(tmp_path, [
+        "Asset_Class,Equity,0.10,0.20",
+        "Asset_Class,Government_Bond,0.30,0.50",
+        "Sector,Financials,0.05,0.10",
+        "Sector,Technology,0.00,0.05",
+    ])
+
+    osem.main.main()
+
+    results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
+    projected: pd.DataFrame = results.iloc[1:]
+
+    def weight(column: str) -> pd.Series:
+        return projected[column] / projected["End market value"]
+
+    tolerance = 1e-9
+    assert weight("Equity market value").between(0.10 - tolerance, 0.20 + tolerance).all()
+    assert weight("Government bond market value").between(0.30 - tolerance, 0.50 + tolerance).all()
+    assert weight(sector_column(Sector.FINANCIALS)).between(0.05 - tolerance, 0.10 + tolerance).all()
+    assert weight(sector_column(Sector.TECHNOLOGY)).between(0.0, 0.05 + tolerance).all()
+    assert (projected["Allocation bands breached"] == 0).all()
+    assert projected["Band rebalancing sales"].iloc[0] > 0
+    data = _report_data((tmp_path / "Output" / "Report.html").read_text(encoding="utf-8"))
+    assert len(data["bands"]) == 4
+    assert all(band["breach_years"] == [] for band in data["bands"])
+    assert all(check["passed"] for check in data["checks"])
+
+
+def test_main_flags_a_band_it_cannot_meet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    # Each band can be met alone, so the file loads, but together they need 110% of the portfolio:
+    # only government bonds are in Government, and none are in Financials
+    _write_bands(tmp_path, ["Asset_Class,Government_Bond,0.60,1.00", "Sector,Financials,0.50,1.00"])
+
+    osem.main.main()
+
+    results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
+    assert (results["Allocation bands breached"].iloc[1:] >= 1).all()
+    data = _report_data((tmp_path / "Output" / "Report.html").read_text(encoding="utf-8"))
+    breach_years = {year for band in data["bands"] for year in band["breach_years"]}
+    assert breach_years == set(data["years"][1:])
+    assert all(check["passed"] for check in data["checks"])
+
+
+def test_main_with_no_bands_trades_as_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+
+    osem.main.main()
+
+    results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
+    assert (results["Band rebalancing sales"].iloc[1:] == 0).all()
+    assert (results["Allocation bands breached"] == 0).all()

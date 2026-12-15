@@ -36,7 +36,7 @@ INDEX_ROW = "XXIX00000011,{asset_type},C,Industrials,Illustrative euro manufactu
 INPUT_SECTION = (
     "[BASE]\nbase_folder = base\n"
     "[INPUT]\nfile_path = Input\ncorporate_bonds = Corporate_Bond_Portfolio.csv\n"
-    "government_bonds = Government_Bond_Portfolio.csv\nindices = Index_Portfolio.csv\ncash = Cash_Portfolio.csv\n"
+    "government_bonds = Government_Bond_Portfolio.csv\nindices = Index_Portfolio.csv\nallocation_bands = Allocation_Bands.csv\ncash = Cash_Portfolio.csv\n"
     "equities = Equity_Portfolio.csv\nparam_no_VA = Param_no_VA.csv\n"
     "sector_spread = Sector_Spread.csv\nparameters = Parameters.csv\nliability = Liability_Cashflow.csv\n"
     "mortality = mortality.csv\nunit_linked_policies = Unit_Linked_Policies.csv\n"

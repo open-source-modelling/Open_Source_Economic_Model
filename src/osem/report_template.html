@@ -69,6 +69,7 @@ table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th, td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 th { font-weight: 500; color: var(--ink-2); }
 th:first-child, td:first-child { text-align: left; }
+#band-table th:nth-child(2), #band-table td:nth-child(2) { text-align: left; }
 #horizon { display: flex; gap: 8px; margin-top: 18px; }
 @media (max-width: 480px) {
   .flow { grid-template-columns: 92px minmax(0, 1fr) 78px; }
@@ -116,6 +117,20 @@ th:first-child, td:first-child { text-align: left; }
 <div id="asset-flows"></div>
 <div class="foot" id="trade"></div>
 </div>
+
+<section id="sectors">
+<h2>Sector weights</h2>
+<p class="note">Each sector's share of the investments, cash excluded, at the start and at the end of the run, largest at the end first. Government is the government bonds. A sector that holds nothing on both dates is left out.</p>
+<div class="table-wrap"><table id="sector-table"></table></div>
+</section>
+
+<section id="bands" hidden>
+<h2>Allocation bands</h2>
+<p class="note">Each band's limits on the share of the investments, cash excluded, and its group's weight at the start and the end of the run, then its lowest and highest weight in the years after the start. Every year the model sells what is above its band and buys what is below it, back to the band edge. The start is not rebalanced, so it may lie outside a band. A year is listed as breached if the weight was still outside the band after rebalancing.</p>
+<div class="banner" id="band-banner" hidden></div>
+<p class="sub" id="band-sales"></p>
+<div class="table-wrap"><table id="band-table"></table></div>
+</section>
 
 <section id="unit-linked" hidden>
 <h2>Unit-linked reserve movement</h2>
@@ -299,6 +314,41 @@ function render() {
   }
 }
 
+const percent = w => w === null ? 'n/a' : (w * 100).toFixed(1) + '%';
+// Change in percentage points, rounded as shown, so a change too small to show has no sign
+const points = (start, end) => {
+  if (start === null || end === null) return 'n/a';
+  const r = Math.round((end - start) * 1000) / 10;
+  return (r > 0 ? '+' : r < 0 ? MINUS : '') + Math.abs(r).toFixed(1);
+};
+
+function sectorTable() {
+  const head = ['Sector', D.years[0], D.years[LAST], 'Change (pp)'];
+  const rows = D.sectors.map(s => '<tr><td>' + s.name + '</td>' + [percent(s.start), percent(s.end), points(s.start, s.end)].map(v => '<td class="num">' + v + '</td>').join('') + '</tr>');
+  return '<thead><tr>' + head.map(h => '<th scope="col">' + h + '</th>').join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody>';
+}
+
+// Years as ranges, such as 2043–2052, 2055
+function yearRanges(years) {
+  const ranges = [];
+  years.forEach(y => {
+    const last = ranges[ranges.length - 1];
+    if (last && y === last[1] + 1) last[1] = y; else ranges.push([y, y]);
+  });
+  return ranges.map(r => r[0] === r[1] ? String(r[0]) : r[0] + '–' + r[1]).join(', ');
+}
+
+function bandTable() {
+  const head = ['Group', 'Type', 'Band', D.years[0], D.years[LAST], 'Lowest–highest', 'Breached'];
+  const rows = D.bands.map(b => {
+    const cells = [percent(b.min) + '–' + percent(b.max), percent(b.start), percent(b.end),
+      b.lowest === null ? 'n/a' : percent(b.lowest) + '–' + percent(b.highest)];
+    const breached = b.breach_years.length ? '<td class="num" style="color:var(--bad-ink)">' + yearRanges(b.breach_years) + '</td>' : '<td class="num">none</td>';
+    return '<tr><td>' + b.name + '</td><td>' + b.type + '</td>' + cells.map(v => '<td class="num">' + v + '</td>').join('') + breached + '</tr>';
+  });
+  return '<thead><tr>' + head.map(h => '<th scope="col">' + h + '</th>').join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody>';
+}
+
 function yearTable() {
   const head = ['Year', 'Government bonds', 'Equities', 'Corporate bonds', 'Indices', 'Cash', 'Total', UNIT_LINKED ? 'Reserve' : 'Remaining payments'];
   const rows = D.years.map((year, i) => '<tr><td>' + year + '</td>' + [D.government_bond[i], D.equity[i], D.corporate_bond[i], D.index[i], D.cash[i], D.total[i], D.obligation[i]].map(v => '<td class="num">' + fmt(v) + '</td>').join('') + '</tr>');
@@ -333,6 +383,20 @@ if (UNIT_LINKED) {
   }
 }
 el('year-table').innerHTML = yearTable();
+if (D.bands.length) {
+  el('bands').hidden = false;
+  el('band-table').innerHTML = bandTable();
+  const breached = D.bands.filter(b => b.breach_years.length);
+  if (breached.length) {
+    el('band-banner').hidden = false;
+    el('band-banner').textContent = 'Rebalancing could not keep every weight inside its band: ' +
+      breached.map(b => b.name + ' in ' + yearRanges(b.breach_years)).join('; ') + '. A group with no positions left cannot be bought.';
+  }
+  const sales = D.band_sales.slice(1).reduce((total, v) => total + (v || 0), 0);
+  el('band-sales').textContent = 'Rebalancing to the bands sold ' + fmt(sales) + ' over the run, and bought the same.';
+}
+if (D.sectors.length) el('sector-table').innerHTML = sectorTable();
+else el('sectors').hidden = true;
 
 el('year-slider').addEventListener('input', e => { selected = Number(e.target.value); render(); });
 el('h-paid').addEventListener('click', () => { horizon = D.last_payment_index; render(); });

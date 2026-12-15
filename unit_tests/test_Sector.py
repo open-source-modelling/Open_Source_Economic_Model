@@ -1,7 +1,7 @@
 """Tests for the Sector enum and check_sector."""
 import pytest
 
-from osem.SectorClass import Sector, check_sector
+from osem.SectorClass import Sector, check_sector, sector_column
 
 
 def test_sectors_are_spelled_as_in_the_input_files_in_reporting_order() -> None:
@@ -57,3 +57,9 @@ def test_check_sector_rejects_government_for_other_assets() -> None:
 def test_check_sector_rejects_other_sectors_for_a_government_bond() -> None:
     with pytest.raises(ValueError, match="Sector of government bond AT0000A1VGK0 must be Government, not Financials"):
         check_sector(Sector.FINANCIALS, "AT0000A1VGK0", government=True)
+
+
+def test_sector_column_names_the_results_column_with_the_input_spelling() -> None:
+    assert sector_column(Sector.HEALTH_CARE) == "Sector market value: Health Care"
+    # A column of its own for every sector
+    assert len({sector_column(sector) for sector in Sector}) == len(Sector)

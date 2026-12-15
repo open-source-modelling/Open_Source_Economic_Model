@@ -11,6 +11,8 @@ from osem.BondClasses import BondPortfolio, CorpBond, FixedCouponBond, GovBond, 
 from osem.ConfigurationClass import Configuration
 from osem.EquityClasses import EquitySharePortfolio
 from osem.IndexClasses import TotalReturnIndexPortfolio, indices_by_asset_id
+from osem.AllocationClasses import AssetClass
+from osem.SectorClass import Sector, sector_column
 from osem.UnitLinkedClasses import UnitLinkedPortfolio, UnitLinkedFund, UnitLinkedPolicy
 from osem.ImportData import (
     get_configuration,
@@ -21,6 +23,7 @@ from osem.ImportData import (
     get_corporate_bonds,
     get_government_bonds,
     get_total_return_indices,
+    get_allocation_bands,
     get_liability,
     get_unit_linked_policies,
     get_unit_linked_fund,
@@ -28,8 +31,11 @@ from osem.ImportData import (
 )
 from osem.TraceClass import tracer
 from osem.MainLoop import (
+    rebalance_to_bands,
+    allocation_band_breaches,
     create_cashflow_dataframe,
     create_liabilities_df,
+    check_unique_asset_ids,
     set_dates_of_interest,
     process_expired_cf,
     process_expired_liab,
@@ -40,6 +46,7 @@ from osem.MainLoop import (
     Holdings,
     portfolio_market_value,
     holdings_market_value,
+    sector_market_values,
     remaining_liability_payments,
     portfolio_total_return,
     assets_exhausted,
@@ -145,6 +152,7 @@ def main() -> None:
     corporate_bond_portfolio_file = conf.input_corporate_bond_portfolio
     government_bond_portfolio_file = conf.input_government_bond_portfolio
     index_portfolio_file = conf.input_index_portfolio
+    allocation_bands_file = conf.input_allocation_bands
 
     # Import run parameters
     logger.info("Importing run parameters")
@@ -201,10 +209,22 @@ def main() -> None:
     # indices_by_asset_id raises if two indices share an asset id
     ix_ptf = TotalReturnIndexPortfolio(indices_by_asset_id(get_total_return_indices(index_portfolio_file)))
     # Each asset class has its own DataFrames, but an asset id names one position across the
-    # whole portfolio, so an index may not reuse the id of an equity or a bond
-    shared_ids = sorted(set(ix_ptf.indices) & (set(eq_input) | set(bond_input)))
-    if shared_ids:
-        raise ValueError(f"Index asset ids also used by an equity or a bond: {', '.join(shared_ids)}")
+    # whole portfolio, so no two asset classes may use the same id
+    check_unique_asset_ids({"equity": eq_input, "bond": bond_input, "index": ix_ptf.indices})
+    # The sector of every position, looked up by asset id. Static, like the assets themselves
+    asset_sectors: Dict[str, Sector] = {**eq_ptf.sectors(), **bd_ptf.sectors(), **ix_ptf.sectors()}
+    # The asset class of every position, for the allocation bands. Static, like the sectors
+    position_asset_classes: Dict[str, AssetClass] = {
+        **{asset_id: AssetClass.EQUITY for asset_id in eq_input},
+        **{asset_id: AssetClass.CORPORATE_BOND for asset_id in corp_ids},
+        **{asset_id: AssetClass.GOVERNMENT_BOND for asset_id in gov_ids},
+        **{asset_id: AssetClass.TOTAL_RETURN_INDEX for asset_id in ix_ptf.indices},
+    }
+
+    logger.info("Import strategic asset allocation bands")
+    # Raises if the bands are invalid or could never be met together
+    bands = get_allocation_bands(allocation_bands_file)
+    logger.info(f"{len(bands.bands())} allocation bands set")
 
     # GENERATE ALL SYNTHETIC EQUITIES HERE
     # synt_equity_portfolio
@@ -330,6 +350,26 @@ def main() -> None:
         ],
         "Index market value": [holdings_market_value(ix_price_df, ix_units_df, settings.modelling_date)],
         }
+    # One column per sector, after all the others and in reporting order, also for an empty sector
+    for sector, market_value in sector_market_values(
+        [Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df), Holdings(ix_price_df, ix_units_df)],
+        asset_sectors,
+        settings.modelling_date,
+    ).items():
+        ini_out[sector_column(sector)] = [market_value]
+    # No rebalancing at the modelling date: the portfolio is as given, and may start outside its bands
+    ini_out["Band rebalancing sales"] = [None]
+    ini_out["Allocation bands breached"] = [
+        len(
+            allocation_band_breaches(
+                [Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df), Holdings(ix_price_df, ix_units_df)],
+                position_asset_classes,
+                asset_sectors,
+                bands,
+                settings.modelling_date,
+            )
+        )
+    ]
     
     summary_df = pd.DataFrame(data = ini_out, index=[settings.modelling_date]) 
 
@@ -510,6 +550,28 @@ def main() -> None:
             invest_surplus=current_date != settings.end_date,
         )
 
+        logger.info("Rebalance to the strategic asset allocation bands")
+        # Cash-neutral, so also on the last date: sells what is above its band to buy what is below
+        band_rebalance = rebalance_to_bands(
+            current_date=current_date,
+            bank_account=bank_account,
+            asset_classes=[
+                Holdings(eq_price_df, eq_units_df),
+                Holdings(bd_price_df, bd_units_df),
+                Holdings(ix_price_df, ix_units_df),
+            ],
+            position_asset_classes=position_asset_classes,
+            asset_sectors=asset_sectors,
+            bands=bands,
+        )
+        eq_units_df, bd_units_df, ix_units_df = band_rebalance.units
+        bank_account = band_rebalance.bank_account
+        for band in band_rebalance.breaches:
+            logger.warning(
+                f"On {current_date} the {band.group} weight could not be brought inside its band "
+                f"({band.min_weight} to {band.max_weight})"
+            )
+
 
         logger.info("Log final positions and prepare for entering next modelling period")
         summary_df.loc[current_date, "End cash"] = float(bank_account[current_date].iloc[0])
@@ -526,6 +588,14 @@ def main() -> None:
             bd_price_df.loc[corp_ids], bd_units_df.loc[corp_ids], current_date
         )
         summary_df.loc[current_date, "Index market value"] = holdings_market_value(ix_price_df, ix_units_df, current_date)
+        for sector, market_value in sector_market_values(
+            [Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df), Holdings(ix_price_df, ix_units_df)],
+            asset_sectors,
+            current_date,
+        ).items():
+            summary_df.loc[current_date, sector_column(sector)] = market_value
+        summary_df.loc[current_date, "Band rebalancing sales"] = band_rebalance.sales
+        summary_df.loc[current_date, "Allocation bands breached"] = len(band_rebalance.breaches)
 
         previous_date = current_date
         prev_mkt_value = portfolio_market_value(
@@ -549,6 +619,8 @@ def main() -> None:
 
     logger.info("Main loop finished, saving results")
     summary_df.to_csv(os.path.join(conf.output_path, "Results.csv"))
+    # The bands the run used, for the report's breach check
+    bands.to_frame().to_csv(os.path.join(conf.output_path, "Allocation_Bands.csv"), index=False)
     if use_unit_linked:
         # Listed so that the file keeps its header even when there are no policies
         pd.DataFrame(

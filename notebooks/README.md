@@ -36,6 +36,7 @@ The [`Documentation/`](../Documentation/) directory contains the maintained meth
 | `Government_Bond_Portfolio.csv` | Four government bonds from the live file: Germany 0% 2032, France 4% 2055, Italy 2.45% 2050 and Slovenia 0.6875% 2081, 100 units each |
 | `Index_Portfolio.csv` | The 15 illustrative total return indices of the live file, 10 units each (22,310 in all) |
 | `Unit_Linked_Policies.csv` | The first ten policies of the live file |
+| `Allocation_Bands.csv` | The header row only, so the notebook runs set no allocation bands |
 
 [`data/Output/Results.csv`](data/Output/Results.csv) is the result of a `cashflow` run on these inputs, read by `summary_charts.ipynb` and `total_return_index.ipynb`. After changing a file in `data/Input/`, rerun the model on them, then rerun the notebooks and their PDFs:
 

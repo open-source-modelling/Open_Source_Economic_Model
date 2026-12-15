@@ -8,7 +8,7 @@ OSEM simulates, on an annual discrete timeline:
 
 1. Evolution and performance of investments (equities, corporate and government bonds, cash)
 2. Liability cash outflows
-3. Proportional rebalancing to absorb liquidity surpluses and deficits
+3. Proportional rebalancing to absorb liquidity surpluses and deficits, then rebalancing back inside the strategic asset allocation bands
 
 The entry point is `src/osem/main.py`. Configuration comes from `ALM.ini` and CSV files under `Input/`. Results are written to `Output/Results.csv`, and summarised for readers in `Output/Report.html`.
 
@@ -47,6 +47,7 @@ flowchart TB
         CSV --> eqInput[EquityShare dict]
         CSV --> bdInput[CorpBond + GovBond dict]
         CSV --> ixInput[TotalReturnIndex dict]
+        CSV --> bands[AllocationBands]
         CSV --> liabObj[Liability]
         EIOPA[EIOPA files] --> curves[Curves]
         eqInput --> eqPtf[EquitySharePortfolio]
@@ -72,7 +73,8 @@ flowchart TB
         expire[process_expired_cf / process_expired_liab]
         grow[Equity and index growth + bond DCF repricing]
         tradeFn[trade - proportional rebalance]
-        carry --> expire --> grow --> tradeFn
+        bandFn[rebalance_to_bands]
+        carry --> expire --> grow --> tradeFn --> bandFn
         expire --> bankDf
         expire --> cfDfs
         grow --> eqDfs
@@ -82,6 +84,9 @@ flowchart TB
         tradeFn --> bdDfs
         tradeFn --> ixDfs
         tradeFn --> bankDf
+        bandFn --> eqDfs
+        bandFn --> bdDfs
+        bandFn --> ixDfs
     end
 
     setup --> preloop --> loop
@@ -94,7 +99,7 @@ flowchart TB
 | File | Role |
 |------|------|
 | `src/osem/main.py` | Orchestration: setup, pre-loop, annual loop, output |
-| `src/osem/MainLoop.py` | Cash-flow matrices, date schedules, expiry processing, portfolio valuation, trading |
+| `src/osem/MainLoop.py` | Cash-flow matrices, date schedules, the asset id check, expiry processing, portfolio, asset class and sector valuation, trading, rebalancing to the allocation bands |
 | `src/osem/CurvesClass.py` | EIOPA Smith-Wilson term structure (calibration, projection, discounting) |
 | `src/osem/EquityClasses.py` | Equity pricing, cash flows, portfolio wrapper |
 | `src/osem/BondClasses.py` | `FixedCouponBond` (bond cash flows, pricing, z-spread calibration), `CorpBond`, `GovBond`, `bonds_by_asset_id` (keys bonds by id, rejecting repeats), `BondPortfolio` wrapper (`asset_ids_of` lists the ids of one bond type) |
@@ -108,7 +113,8 @@ flowchart TB
 | `src/osem/TraceClass.py` | Optional call tracing (`tracer`); enabled via `ALM.ini` `[TRACE]` |
 | `src/osem/logging_utils.py` | `get_file_logger` (per-module log file in the `Logs` folder) and `set_log_level` (one level for all of them, through the `osem` package logger) |
 | `src/osem/FrequencyClass.py` | Dividend/coupon frequency enums used by equity and bond classes |
-| `src/osem/SectorClass.py` | `Sector` enum: the 14 economic sectors an asset can be in, spelled as in the input files and listed in reporting order; `check_sector`, which every asset class calls when it is created |
+| `src/osem/SectorClass.py` | `Sector` enum: the 14 economic sectors an asset can be in, spelled as in the input files and listed in reporting order; `check_sector`, which every asset class calls when it is created; `sector_column`, the name of a sector's column in `Results.csv` |
+| `src/osem/AllocationClasses.py` | `AssetClass` enum (`Equity`, `Corporate_Bond`, `Government_Bond`, `Total_Return_Index`, spelled as `Asset_Type`), `AllocationBand` (the min and max weight of one asset class or sector) and `AllocationBands` (the bands of a run, checked so that they could all be met at once; `to_frame` gives the rows of the band file) |
 | `src/osem/ReportClass.py` | Builds and reconciles the run report from the saved csv files; no model logic |
 | `src/osem/report_template.html` / `src/osem/chart.umd.js` | Report page and the Chart.js copy built into it (both are package data in `pyproject.toml`) |
 | `pyproject.toml` | Package metadata, `src`-layout config, pytest `pythonpath` |
@@ -142,8 +148,9 @@ Note: `Configuration` also stores paths for `input_param_no_VA` and `input_sprea
 
 - **Equities:** deterministic growth each period using the fixed per-asset `eq_growth_df[modelling_date]` column, applied by `grow_prices`; not re-priced via DCF in the loop. Growth is scaled by `time_frac = (current_date - previous_date).days / 365.25`. Equities are never sold because the run ends: `main.py` builds no terminal flows, so they are held at market value on the last date (`EquitySharePortfolio.create_terminal_flows` stays for the notebooks and `bisection_growth`)
 - **Bonds:** carry forward `bd_price_df[previous_date]` into the new column, then DCF repricing each period via `price_bond_portfolio` (remaining flows discounted to `current_date` on the year `proj_period + 1` curve); z-spread calibrated once at t0 via `calibrate_bond_portfolio` (stored in `bd_zspread_df`, not on the bond instances). Corporate and government bonds go through all of this together: `main.py` loads both files into one `BondPortfolio`, so they share `cpn_df`, `not_df` and the `bd_*` tables, and their asset ids must not overlap. A bond keeps its whole schedule to maturity, even past `Settings.end_date`: `generate_coupon_dates` and `create_single_maturity` take no end date, so the t0 calibration sees the real bond, and a bond still alive at the end of the run is not redeemed at par there but held at its market value on the last date. Flows dated after `end_date` stay in `cpn_df` / `not_df` and only feed the pricing
-- **Total return indices:** an index reinvests its income, so a position pays no cash flows and its whole return is in the index level, which is its price. The level grows at the index's fixed annual `Total_Return_Rate` net of its own annual `Index_Fee`, both columns of the index file: `(1 + g)(1 − fee) − 1` (`TotalReturnIndex.net_growth_rate`). The fee is a share of the value taken each year, so it scales the growth factor instead of being subtracted from the rate. Nothing is calibrated at t0. The `NACE` code is a label that changes nothing yet, like `spread_sector`. `main.py` loads the index file after the bonds into a `TotalReturnIndexPortfolio` with its own `ix_*` tables, and stops with a `ValueError` if an index reuses the asset id of an equity or a bond. Each period it grows the index levels with `grow_prices` at `ix_growth_df[modelling_date]`, scaled by `time_frac` as for equities, counts the indices in the market value and the portfolio return, and trades them with the other asset classes. The fee only lowers the index level: it is not paid into `company_account` or anywhere else
-- **Sectors:** every equity, corporate bond, government bond and total return index has a `sector`, one of the 14 members of `Sector` (`SectorClass.py`), read from the `Sector` column of its input file. A government bond's sector is always `Government` (supranational and agency bonds count as government bonds for now), and no other asset may be in `Government`. The sector is a label for now: like `NACE`, it changes nothing in valuation or trading. It is not derived from the `NACE` code, and the two are not checked against each other. It is there so that strategic allocation bands and sector-aware trading can be built on it
+- **Total return indices:** an index reinvests its income, so a position pays no cash flows and its whole return is in the index level, which is its price. The level grows at the index's fixed annual `Total_Return_Rate` net of its own annual `Index_Fee`, both columns of the index file: `(1 + g)(1 − fee) − 1` (`TotalReturnIndex.net_growth_rate`). The fee is a share of the value taken each year, so it scales the growth factor instead of being subtracted from the rate. Nothing is calibrated at t0. The `NACE` code is a label that changes nothing yet, like `spread_sector`. `main.py` loads the index file after the bonds into a `TotalReturnIndexPortfolio` with its own `ix_*` tables, and stops with a `ValueError` (`check_unique_asset_ids`) if an index reuses the asset id of an equity or a bond. Each period it grows the index levels with `grow_prices` at `ix_growth_df[modelling_date]`, scaled by `time_frac` as for equities, counts the indices in the market value and the portfolio return, and trades them with the other asset classes. The fee only lowers the index level: it is not paid into `company_account` or anywhere else
+- **Allocation bands:** see Trading below.
+- **Sectors:** every equity, corporate bond, government bond and total return index has a `sector`, one of the 14 members of `Sector` (`SectorClass.py`), read from the `Sector` column of its input file. A government bond's sector is always `Government` (supranational and agency bonds count as government bonds for now), and no other asset may be in `Government`. The sector changes nothing in valuation, and in trading only through the sector allocation bands. `main.py` builds `asset_sectors`, the sector of every asset id, once before the loop from the three portfolios' `sectors()`, and records the market value of each sector at every date (`sector_market_values`, one `Sector market value: …` column per sector at the end of `Results.csv`). The report shows each sector's weight at the start and the end of the run. Because `trade()` scales every position by the same percentage, it never changes the sector weights: they move through price growth, bond repricing and maturities, and are brought back by `rebalance_to_bands`. The sector is not derived from the `NACE` code, and the two are not checked against each other
 
 ### Liabilities
 
@@ -156,6 +163,9 @@ Selected by `Settings.liability_mode` from `Input/Parameters.csv`:
 
 - `trade()` in `MainLoop.py` proportionally buys or sells every asset class it is given (a list of `Holdings`; in `main.py` the equities, the bonds and the indices), scaling every position by the same percentage, to drive `bank_account` toward zero. On the last date `main.py` passes `invest_surplus=False`, so a shortfall is still covered by selling but a surplus stays in the bank account and the run ends with the portfolio as held
 - Use `portfolio_market_value()` for the combined market value of all asset classes at a date (used in `trade()` and `main.py`)
+- **Strategic asset allocation bands.** `Input/Allocation_Bands.csv` (`allocation_bands` in `ALM.ini`) gives a minimum and a maximum weight for any `AssetClass` and any `Sector`, as a share of the invested assets, cash excluded (`End market value`). A group without a row has no band, and a file with only the header sets none, which trades exactly as before bands existed. `get_allocation_bands` reads it into `AllocationBands`, which stops the run at load if a weight is outside 0 to 1, a minimum is above its maximum, a group has two bands, the minimums of one kind (asset classes, or sectors) add up to more than 1 or the maximums (1 for a group without a band) to less than 1, or the `Government` sector band and the `Government_Bond` asset class band do not overlap (they hold the same positions). `main.py` builds `position_asset_classes`, the `AssetClass` of every asset id, next to `asset_sectors`
+- After `trade()`, on every date including the last (it is cash-neutral), `main.py` calls `rebalance_to_bands`. If a band is breached, it sells what is above its maximum and buys what is below its minimum, back to the band edge, not to a target or midpoint. The positions fall into cells, one per asset class and sector pair, and every position in a cell is scaled by the same percentage. `nearest_banded_values` picks the cell values: the least trading, measured as the sum of (change)² / (value before) over the cells, that puts every group inside its band and keeps the total. So a single breached band is traded to its edge and every other group is scaled by one percentage to pay for it, as `trade()` does with cash; when an asset class band and a sector band pull on the same cells, the trades are shared between them. It is solved with Dykstra's alternating projection algorithm (exact projections on the asset class bands, the sector bands and non-negative values, with a correction per set); plain alternating projection stalls when the two kinds of band pull on one cell, as in the live run before 2043, where corporate bonds were left only in Industrials. The result matches a reference quadratic-programming solver to about 1e-8 of the portfolio
+- Rebalancing only scales positions that are held, as `trade()` does: a group worth 0, such as corporate bonds once every one has matured, cannot be bought, and a position sold to 0 to meet a band never comes back. A band that cannot be met (that, or bands that conflict on the positions held) does not stop the run: `rebalance_to_bands` gets as close as it can, `main.py` logs a warning, `Allocation bands breached` counts it and the report flags it. The modelling date is not rebalanced, so the portfolio may start outside its bands
 
 ### Main loop helpers (`MainLoop.py`)
 
@@ -163,12 +173,14 @@ Selected by `Settings.liability_mode` from `Input/Parameters.csv`:
 |----------|------|
 | `create_cashflow_dataframe(cf_dict, unique_dates)` | Build per-asset cash-flow matrix (rows = asset_id, columns = dates) |
 | `create_liabilities_df(liabilities)` | Build liability cash-flow DataFrame from `Liability`, adding up amounts on a repeated date |
+| `check_unique_asset_ids(asset_ids_by_class)` | Raise `ValueError` if an asset id is used by more than one asset class (in `main.py` the equities, the bonds and the indices), listing each such id with its classes. A repeated id within one class is left to that class's loader |
 | `set_dates_of_interest(modelling_date, end_date)` | Annual projection date schedule (anniversaries of the modelling date, last one = `end_date`) |
 | `sum_series(values)` | Add up a Series in order, keeping NaN visible in the total (`Series.sum` would skip it) |
 | `running_total(values)` | Plain running total in index order (no compensated summation); used for the unit-linked premium and fee totals so they match the per-policy loop they replaced |
 | `Holdings(price, units)` | Frozen dataclass holding the price and units tables of one asset class; `portfolio_market_value` and `trade` take a list of them, one per asset class |
 | `portfolio_market_value(asset_classes, as_of)` | Total invested assets MV at a date column: the MV of each `Holdings` in the list, added up in order |
 | `holdings_market_value(price, units, as_of)` | MV of the holdings in the given price and units tables at a date column; pass one asset class's tables to get that class's MV |
+| `sector_market_values(asset_classes, asset_sectors, as_of)` | MV of each `Sector` at a date column, keyed by every member in reporting order (0.0 for a sector with no position): the rows of each `Holdings` in that sector, valued with `holdings_market_value` and added up in class order. The values add up to `portfolio_market_value`, and `Government` equals the government bond MV exactly. Raises `ValueError` for a row whose asset id has no sector |
 | `remaining_liability_payments(cash_flows)` | Undiscounted total of liability flows not yet expired |
 | `portfolio_total_return(start_market_value, end_market_value, asset_income)` | Period total return including asset cash flows received; feeds UL capitalisation. Raises `ValueError` if the start market value is not above 0 |
 | `assets_exhausted(market_value, cash)` | True when trading sold every asset and the bank account is still overdrawn (beyond rounding noise); `main.py` then stops the run |
@@ -176,6 +188,10 @@ Selected by `Settings.liability_mode` from `Input/Parameters.csv`:
 | `find_terminated_positions` / `liquidate_positions` | Identify positions whose final flow expired (in `main.py`, bonds whose notional was repaid; call before `process_expired_cf`) and zero their units so the paid-out value is not also kept in MV |
 | `calculate_expired_dates` | Internal helper: dates on or before the deadline |
 | `grow_prices(price, growth_rate, previous_date, current_date, time_frac)` | Grow each price at its own fixed annual rate over `time_frac` years into the `current_date` column; the equity growth step in `main.py` |
+| `asset_class_market_values(asset_classes, position_asset_classes, as_of)` | MV of each `AssetClass` at a date column, as `sector_market_values` does for sectors |
+| `allocation_band_breaches(asset_classes, position_asset_classes, asset_sectors, bands, as_of)` | The bands whose group's weight is outside the band (beyond `BAND_TOLERANCE`, 1e-9) at a date |
+| `nearest_banded_values(sizes, partitions)` | Least-trading cell values inside every band (see Trading), with each `BandedPartition` holding the group of each cell and the bands as amounts |
+| `rebalance_to_bands(current_date, bank_account, asset_classes, position_asset_classes, asset_sectors, bands)` | Cash-neutral rebalancing back to the band edges after `trade()`; returns a `BandRebalance` with the units tables in the order given, the bank account, the market value sold and the bands still breached. Does nothing when no band is breached |
 | `trade(current_date, bank_account, asset_classes, invest_surplus)` | Proportional buy/sell of every asset class in `asset_classes` to balance `bank_account` toward zero; returns the units tables in the order given and the bank account. With `invest_surplus=False` (what `main.py` passes on `Settings.end_date`) it only sells to cover a shortfall and leaves a surplus as cash |
 | `process_unit_linked_period` / `capitalize_policies` / `apply_premiums` / `apply_admin_fees` / `apply_mortality` / `apply_lapse` | Unit-linked period mechanics |
 | `find_policy_exits` / `record_policy_history` | Identify the policies a mortality or lapse step removed, and build the rows of `UL_Policy_History.csv` |
@@ -188,10 +204,10 @@ Selected by `Settings.liability_mode` from `Input/Parameters.csv`:
    - Liabilities (`liab_df`) via `process_expired_liab` when `liability_mode=cashflow`
 3. Mark-to-market: apply equity growth with `grow_prices` (rate `eq_growth_df[modelling_date]`, scaled by `time_frac`), and index growth the same way (rate `ix_growth_df[modelling_date]`, each index's rate net of its fee); carry bond prices forward then reprice via `price_bond_portfolio`; record after-growth MV and the period total return (`portfolio_total_return`, which adds back the dividends, coupons and bond notionals credited in step 2 — matured bonds reprice to zero, so a price-only return would book their redemption as a loss)
 4. If `liability_mode=unit_linked`: `process_unit_linked_period` (capitalize, premiums, fees, mortality, lapse); update `bank_account` and `company_account`; record each policy's value and exit with `record_policy_history`
-5. Liquidate bonds that matured in step 2 (`liquidate_positions`), record `Cash before trade`, then proportional `trade()`; on `Settings.end_date` with `invest_surplus=False`, so surplus cash is not reinvested
-6. Log period-end cash, end market value, the equity, bond and index split, and the government and corporate bond market values (rows picked with `bd_ptf.asset_ids_of`) to `summary_df`; set `previous_date = current_date`. If `assets_exhausted`, save `Results.csv` up to this date and raise `RuntimeError`: the outflows exceeded the whole portfolio, usually because the assets at the modelling date are too small for the liabilities. Otherwise advance `proj_period`
+5. Liquidate bonds that matured in step 2 (`liquidate_positions`), record `Cash before trade`, then proportional `trade()`; on `Settings.end_date` with `invest_surplus=False`, so surplus cash is not reinvested. Then `rebalance_to_bands`, logging a warning for each band it could not meet
+6. Log period-end cash, end market value, the equity, bond and index split, the government and corporate bond market values (rows picked with `bd_ptf.asset_ids_of`) and the market value of each sector (`sector_market_values` with `asset_sectors`), the market value sold by `rebalance_to_bands` and the number of bands still breached to `summary_df`; set `previous_date = current_date`. If `assets_exhausted`, save `Results.csv` up to this date and raise `RuntimeError`: the outflows exceeded the whole portfolio, usually because the assets at the modelling date are too small for the liabilities. Otherwise advance `proj_period`
 
-After the loop, `main.py` saves `Results.csv` (and `UL_Policy_History.csv` in `unit_linked` mode), then calls `create_report`.
+After the loop, `main.py` saves `Results.csv`, the bands it used as `Allocation_Bands.csv` (`AllocationBands.to_frame`) and `UL_Policy_History.csv` in `unit_linked` mode, then calls `create_report`.
 
 ## Coding conventions
 
@@ -208,7 +224,7 @@ Follow these patterns when adding or changing code. Prefer the style in `MainLoo
 
   For bonds, build the dict with `bonds_by_asset_id(...)` instead of a comprehension, and for indices with `indices_by_asset_id(...)`. A comprehension keeps the last of two positions with the same `asset_id` and drops the other without a warning; these helpers raise.
 
-- Asset ids are strings for every asset type: `EquityShare`, `CorpBond`, `GovBond`, `TotalReturnIndex` and `Cash`, and so the index of every asset DataFrame. A bond's id, corporate or government, is its ISIN. The illustrative equities, cash and indices have dummy ids in ISIN format: `XX` (a code no country holds, so no real security has it), an asset-class tag (`EQ`, `CA`, `IX`), a number padded to 7 digits (the old integer id for equities and cash, 2000001 to 2000010 for the ten equities added for sector variety, 1 to 15 for the indices), and the ISIN check digit, such as `XXEQ00011250` or `XXIX00000011`. `EquityShare.__post_init__`, `FixedCouponBond._validate_bond_terms` and `TotalReturnIndex.__post_init__` reject an empty or non-string id. Policy, fund and liability ids are not asset ids and stay `int`.
+- Asset ids are strings for every asset type: `EquityShare`, `CorpBond`, `GovBond`, `TotalReturnIndex` and `Cash`, and so the index of every asset DataFrame. A bond's id, corporate or government, is its ISIN. The illustrative equities, cash and indices have dummy ids in ISIN format: `XX` (a code no country holds, so no real security has it), an asset-class tag (`EQ`, `CA`, `IX`), a number padded to 7 digits (the old integer id for equities and cash, 2000001 to 2000010 for the ten equities added for sector variety, 1 to 15 for the indices), and the ISIN check digit, such as `XXEQ00011250` or `XXIX00000011`. `EquityShare.__post_init__`, `FixedCouponBond._validate_bond_terms` and `TotalReturnIndex.__post_init__` reject an empty or non-string id. Two asset classes may not use the same id, as the sector of a position is looked up by its id alone: `main.py` checks this with `check_unique_asset_ids`. Policy, fund and liability ids are not asset ids and stay `int`.
 
 - Portfolio wrappers expose a consistent API:
 
@@ -218,12 +234,13 @@ Follow these patterns when adding or changing code. Prefer the style in `MainLoo
   | `create_*_flows()` | Per-asset cash-flow dicts |
   | `unique_dates_profile()` | Unique payment dates |
   | `init_*_portfolio_to_dataframe()` | Initial price / units / (growth or z-spread) matrices |
+  | `sectors()` | Sector of each position, keyed by `asset_id`, in the order of the rows of those matrices |
 
   `TotalReturnIndexPortfolio` has no `create_*_flows()` or `unique_dates_profile()`, as indices pay no cash flows. Its growth matrix holds each index's rate net of its own fee (`net_growth_rate`).
 
 - `EquitySharePortfolio`, `BondPortfolio` and `TotalReturnIndexPortfolio` always hold a dict: passing `None` or nothing gives an empty one. Do not add `None` checks on `equity_share`, `bonds` or `indices`.
 
-- Mirror this shape when adding a new asset class: dataclass for the instrument, with a `sector: Sector` field checked by `check_sector`, portfolio wrapper for aggregation, `get_*` loader in `ImportData.py` that reads the `Sector` column with `read_sector`. Its price and units tables then join the others as one more `Holdings` in the `portfolio_market_value` and `trade` calls in `main.py`; those functions need no change.
+- Mirror this shape when adding a new asset class: dataclass for the instrument, with a `sector: Sector` field checked by `check_sector`, portfolio wrapper for aggregation, with a `sectors()` method, `get_*` loader in `ImportData.py` that reads the `Sector` column with `read_sector`. Its price and units tables then join the others as one more `Holdings` in the `portfolio_market_value`, `trade` and `sector_market_values` calls in `main.py`, its ids join the `check_unique_asset_ids` call, and its `sectors()` join `asset_sectors`; those functions need no change.
 
 ### Cash-flow pipeline
 
@@ -254,7 +271,7 @@ When adding a new date column in the loop, carry forward from `previous_date`, t
 
 ### CSV import (`ImportData.py`)
 
-- Single-object loaders: `get_configuration()`, `get_settings()`, `get_cash()`, `get_liability()`, `get_unit_linked_fund()`, `get_society()`.
+- Single-object loaders: `get_configuration()`, `get_settings()`, `get_cash()`, `get_liability()`, `get_unit_linked_fund()`, `get_society()`, `get_allocation_bands()`.
 - Row iterators: `get_equity_share()`, `get_corporate_bonds()`, `get_government_bonds()`, `get_total_return_indices()`, `get_unit_linked_policies()` → `Iterator` (one instance per CSV row).
 - The bond and index loaders call `check_asset_type()` on every row and raise if its `Asset_Type` is not `Corporate_Bond`, `Government_Bond` or `Total_Return_Index` respectively, so a row in the wrong file fails loudly.
 - Every asset loader reads `Asset_ID` as text, stripped of spaces, never as `int`.
@@ -386,16 +403,18 @@ Do not introduce PascalCase or camelCase for a new function or method, even to v
 
 ### Run report
 
-- `ReportClass.py` only reads `Results.csv` and `UL_Policy_History.csv`, so a report can be rebuilt without running the model. Do not add model logic to it, or pass it live DataFrames from the main loop.
+- `ReportClass.py` only reads `Results.csv`, `Allocation_Bands.csv` and `UL_Policy_History.csv`, so a report can be rebuilt without running the model. Do not add model logic to it, or pass it live DataFrames from the main loop.
 - A value the report needs goes into `summary_df` first. Add new columns at the end, so existing columns keep their order.
 - `reconcile_results` checks that the displayed numbers add up. A failure logs a warning and shows a banner in the report; it does not stop the run. Add a check when adding a new balance.
 - The report shows bonds as corporate (`Corporate bond market value`) and government (`Government bond market value`), and checks that the two add up to `Bond market value`. Indices are one more series (`Index market value`), and the report checks that equities, bonds and indices add up to `End market value`. In the assets chart, government bonds sit at the bottom of the stack because their yellow is too close to the corporate orange to sit next to it, and the violet indices sit between corporate bonds and cash because next to the blue equities they fail the validator's colour-blind check (run the dataviz palette validator before reordering or recolouring the series).
+- Every asset is in exactly one sector, so the report checks that the `Sector market value: …` columns add up to `End market value`, and that `Sector market value: Government` equals `Government bond market value` (only a `GovBond` can be in `Government`). It shows each sector's weight in `End market value` (cash excluded) at the first and the last date in a table, largest at the end first, leaving out sectors that hold nothing on both dates. It is a table rather than a chart, as 14 series are too many to tell apart by colour.
+- When the run has bands, the report shows a table of them: each band's limits, its group's weight at the start and the end, its lowest and highest weight after the start, and the years it was still breached after rebalancing, with a red banner naming any breached band, and the market value sold to rebalance. It finds the breaches from the weights in `Results.csv` and the saved bands, with the model's `BAND_TOLERANCE`, and checks that their number on each date equals `Allocation bands breached`. The modelling date is not listed as a breach, as it is not rebalanced. A breach is a fact about the portfolio, not a broken balance, so it does not fail a reconciliation check
 - In `unit_linked` mode the report draws a lane for at most `POLICY_LANES` (50) policies, the largest at the modelling date, and says how many there are in all; only those policies' paths go into the page. The reconciliation still uses every policy, from `UL_Policy_History.csv`. The year slider redraws on every tick, so keep that work small: never spread a whole data array into one call such as `Math.max(...values)`, which also fails outright beyond about 125,000 values.
 - The report must stay a single file that opens offline: no external scripts, stylesheets or fonts. To upgrade Chart.js, replace `src/osem/chart.umd.js` and keep its licence header.
 
 ### Checklist for new code
 
-1. Dataclass + portfolio wrapper for a new asset type, with a `sector: Sector` field.
+1. Dataclass + portfolio wrapper for a new asset type, with a `sector: Sector` field and a `sectors()` method on the wrapper.
 2. `get_*` loader in `ImportData.py`.
 3. `Dict[str, Dict[date, float]]` cash flows → matrix via `create_cashflow_dataframe` (none for an asset that pays no cash flows, such as `TotalReturnIndex`).
 4. Simulation state in DataFrames (rows = `asset_id`, columns = dates).
@@ -414,6 +433,7 @@ Do not introduce PascalCase or camelCase for a new function or method, even to v
 | Portfolios | `Input/Cash_Portfolio.csv`, `Input/Equity_Portfolio.csv` (illustrative positions with dummy asset ids `XXCA…` and `XXEQ…`; each equity's `Sector` follows its NACE code). The last 10 equities are one position of 1,000,000 in each sector the others lacked, paid for out of cash (now 30,000,000) |
 | Corporate bonds | `Input/Corporate_Bond_Portfolio.csv`: 201 real euro fixed-coupon bullet bonds from the iShares Core € Corp Bond UCITS ETF holdings of 30 Oct 2026. They were picked from the bonds already issued at the modelling date, keeping the fund's sector mix with at most two bonds per issuer. Market prices are set on the t0 curve, the EIOPA EUR curve of 30 Sep 2026 in `Curves_no_VA.csv`, at each bond's z-spread observed on 30 Oct 2026 against that curve, so the calibration recovers those spreads (−39 bp to +164 bp); the market value is 31,706,531. The prices belong to that curve: after replacing the curve file, reprice the bonds at their observed spreads, or the calibration returns different ones. `Z_Spread` holds the sector median as the starting value, `Default_Probability` is the risk-neutral rate z / (1 − `Recovery_Rate`), floored at 0 (it is 0 for the seven bonds with a negative spread), and `Issue_Date` is the start of the first coupon period. `Asset_ID` is the bond's ISIN. `Sector` follows the NACE code, except for Dassault Systèmes, filed under aircraft manufacturing (C30.3) but set to Technology. `Issuer` is for reference; the loader does not read it |
 | Government bonds | `Input/Government_Bond_Portfolio.csv`: 376 real euro fixed-coupon bullet bonds of 17 euro-area governments, from the ECB list of eligible marketable assets of 3 Nov 2026. The file holds every nominal bond of those governments issued by the modelling date and still outstanding. OpenFIGI tickers were used to leave out strips, inflation-linked, retail and EMTN issues, Greek PSI bonds and Portuguese perpetuals, as well as Malta and the domestic Croatian, Bulgarian, Lithuanian and Latvian lines, whose coupon frequency those sources do not give. Italian BTPs pay twice a year, so their `Coupon_Rate` is half the annual coupon; the others pay once a year. `Issue_Date` is the last coupon date on or before the first issue, so the coupon schedule lands on the maturity date. `Z_Spread` is 0 and `Market_Price` is the price on the t0 curve at a zero z-spread, so the calibration recovers spreads of 0. Each bond has the same market value, 790,401 in total. `Asset_ID` is the bond's ISIN. `Sector` is `Government` on every row |
+| Allocation bands | `Input/Allocation_Bands.csv` (`allocation_bands` in `ALM.ini`; columns `Group_Type` (`Asset_Class` or `Sector`), `Group`, `Min_Weight`, `Max_Weight`). The live file sets equities 5% to 25%, corporate bonds 10% to 30%, government bonds 40% to 75%, indices 0% to 10%, and every sector but Government at most 15%. The last corporate bond matures in 2042, so the corporate bond minimum cannot be met from 2043 and the report flags it; this is deliberate, to show the check. The fixture and notebook files hold only the header, so the tests and notebooks run without bands unless a test writes its own |
 | Total return indices | `Input/Index_Portfolio.csv` (`indices` in `ALM.ini`): 15 illustrative indices, one for each NACE section from A to N and Q, with dummy ids `XXIX…`, each worth about 400,000 at the modelling date (6.0 million in all), with total return rates of 4% to 8% a year. `Index_Fee` is each index's own annual fee as a share of the position's value, 0.25% to 0.6%. `Market_Price` is the index level at the modelling date. `Sector` follows the index's NACE section and name, such as Industrials for manufacturing (C). `Index_Name` is for reference; the loader does not read it |
 | EIOPA curves | `Input/Param_no_VA.csv`, `Input/Curves_no_VA.csv` (paths in `Settings`) |
 | Sector spreads | `Input/Sector_Spread.csv` (configured in `ALM.ini`; not yet used in main loop) |
@@ -422,7 +442,8 @@ Do not introduce PascalCase or camelCase for a new function or method, even to v
 | Mortality | `Input/mortality.csv` (used in `unit_linked` mode via `Society`) |
 | Output | `Output/Results.csv` (`summary_df`). The three files in `Output/` are committed, with the results of a run on the live inputs |
 | Policy history | `Output/UL_Policy_History.csv` (`unit_linked` mode; one row per policy per date while in force, and one for its exit) |
-| Run report | `Output/Report.html` (single offline page built from the two files above) |
+| Saved bands | `Output/Allocation_Bands.csv` (the bands the run used, for the report) |
+| Run report | `Output/Report.html` (single offline page built from the files above) |
 | Notebook inputs | `notebooks/data/notebooks.ini`, `notebooks/data/Input/` (small, fixed input set the notebooks read instead of `Input/`) and `notebooks/data/Output/Results.csv` (a `cashflow` run on it); see `notebooks/README.md` |
 | Logs | `Logs/ALM.log` (`main.py`, `ReportClass.py`), `Logs/EquityClasses.log`, `Logs/BondClass.log`, `Logs/IndexClasses.log` (appended to on every run; only `Logs/.gitkeep` is committed) |
 
@@ -446,6 +467,9 @@ Do not introduce PascalCase or camelCase for a new function or method, even to v
 | `Government bond market value` | End-of-period MV of the government bonds, which is part of `Bond market value` |
 | `Corporate bond market value` | End-of-period MV of the corporate bonds; with `Government bond market value` it adds up to `Bond market value` |
 | `Index market value` | End-of-period MV of the total return indices (units × index level); with `Equity market value` and `Bond market value` it adds up to `End market value` |
+| `Sector market value: Basic Materials` … `Sector market value: Utilities` | End-of-period MV of each sector: 14 columns, one per `Sector` member in reporting order (named by `sector_column`), written also for a sector with no position. They add up to `End market value`, and `Sector market value: Government` equals `Government bond market value` |
+| `Band rebalancing sales` | Market value sold by `rebalance_to_bands` (the same amount was bought); empty at the modelling date, which is not rebalanced, and 0 when no band was breached |
+| `Allocation bands breached` | Number of bands whose group was still outside its band at the end of the period, after rebalancing; at the modelling date, the number the initial portfolio breaches |
 
 ## Deeper documentation
 

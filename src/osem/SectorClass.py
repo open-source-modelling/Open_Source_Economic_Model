@@ -14,6 +14,9 @@ class Sector(str, Enum):
     Government is for government bonds only (supranational and agency bonds count as government
     bonds for now). The NACE code of an asset is a separate, finer label: the model does not
     derive the sector from it and does not check that the two agree.
+
+    Results.csv holds the market value of each sector at every date, in a column named by
+    sector_column.
     """
     BASIC_MATERIALS = "Basic Materials"
     CONSUMER_GOODS = "Consumer Goods"
@@ -79,3 +82,21 @@ def check_sector(sector: object, asset_id: str, government: bool) -> None:
         raise ValueError(f"Sector of government bond {asset_id} must be Government, not {sector}")
     if not government and sector is Sector.GOVERNMENT:
         raise ValueError(f"Sector of asset {asset_id} is Government, which only a government bond can have")
+
+
+def sector_column(sector: Sector) -> str:
+    """
+    Name the Results.csv column that holds the market value of one sector. main.py writes one
+    such column for every Sector member, and the report reads them back by the same names.
+
+    Parameters
+    ----------
+    sector: Sector
+        The sector. Ex. sector = Sector.HEALTH_CARE
+
+    Returns
+    -------
+    str
+        The column name, such as Sector market value: Health Care
+    """
+    return f"Sector market value: {sector.value}"

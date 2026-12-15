@@ -1,3 +1,4 @@
+from dataclasses import replace
 from osem.EquityClasses import EquityShare, EquitySharePortfolio
 from osem.FrequencyClass import Frequency
 from osem.SectorClass import Sector
@@ -114,6 +115,22 @@ def test_add_to_non_empty_portfolio(equity_share_1: EquityShare, equity_share_2:
     equity_share_portfolio.add(equity_share_3)
     assert len(equity_share_portfolio.equity_share) == 3
     assert (equity_share_3.asset_id in equity_share_portfolio.equity_share)
+
+
+def test_sectors_lists_every_equity_share_in_dataframe_order(equity_share_1: EquityShare, equity_share_2: EquityShare) -> None:
+    technology = replace(equity_share_2, sector=Sector.TECHNOLOGY)
+    equity_share_portfolio = EquitySharePortfolio({equity_share_1.asset_id: equity_share_1, technology.asset_id: technology})
+
+    sectors = equity_share_portfolio.sectors()
+
+    assert list(sectors.items()) == [("XXEQ00000014", Sector.CONSUMER_GOODS), ("XXEQ00000022", Sector.TECHNOLOGY)]
+    # The same ids, in the same order, as the rows of the portfolio's DataFrames
+    _, _, units = equity_share_portfolio.init_equity_portfolio_to_dataframe(datetime.date(2023, 4, 29))
+    assert list(sectors) == list(units.index)
+
+
+def test_sectors_of_an_empty_portfolio() -> None:
+    assert EquitySharePortfolio().sectors() == {}
 
 
 def test_create_dividend_dates_single_equity(equity_share_1: EquityShare):
