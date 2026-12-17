@@ -26,3 +26,10 @@ def test_age_clamped_low(society: Society) -> None:
 
 def test_age_clamped_high(society: Society) -> None:
     assert society.mortality_rate(100, is_female=True) == pytest.approx(0.045)
+
+
+@pytest.mark.parametrize("rate", [float("nan"), -0.01, 1.01])
+def test_rejects_invalid_mortality_rate(rate: float) -> None:
+    rates = pd.Series([rate], index=[65])
+    with pytest.raises(ValueError, match="mortality"):
+        Society(rates, rates).mortality_rate(65, is_female=True)

@@ -39,4 +39,7 @@ class Society:
         min_age = int(table.index.min())
         max_age = int(table.index.max())
         clamped = min(max(age, min_age), max_age)
-        return float(table.loc[clamped])
+        rate = float(table.loc[clamped])
+        if not 0.0 <= rate <= 1.0:
+            raise ValueError(f"Invalid mortality rate {rate} at age {clamped}: expected a probability from 0 to 1")
+        return rate
