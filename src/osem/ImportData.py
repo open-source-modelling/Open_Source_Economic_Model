@@ -543,13 +543,23 @@ def get_unit_linked_policies(filename: str) -> Iterator[UnitLinkedPolicy]:
     -------
     generator
         Generator yielding one UnitLinkedPolicy instance per CSV row
+
+    Raises
+    ------
+    ValueError
+        If two rows have the same policy ID.
     """
 
     with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
         reader = csv.DictReader(csv_file)
+        seen_ids: set[int] = set()
         for row in reader:
+            policy_id = int(row["Policy_ID"])
+            if policy_id in seen_ids:
+                raise ValueError(f"Policy ID {policy_id} is used more than once in {filename}")
+            seen_ids.add(policy_id)
             policy = UnitLinkedPolicy(
-                policy_id=int(row["Policy_ID"]),
+                policy_id=policy_id,
                 birth_date=datetime.strptime(row["Birth_Date"], "%d/%m/%Y").date(),
                 is_female=bool(int(row["Is_Female"])),
                 is_guaranteed=bool(int(row["Is_Guaranteed"])),
