@@ -2,6 +2,8 @@ import os
 
 from pathlib import Path
 
+import pytest
+
 from osem.ImportData import (
     get_configuration,
     get_settings,
@@ -18,6 +20,17 @@ def test_get_unit_linked_policies() -> None:
     assert len(policies) == 5
     assert policies[0].policy_id == 1001
     assert policies[1].is_guaranteed is True
+
+
+def test_repeated_policy_id_raises(tmp_path: Path) -> None:
+    path = tmp_path / "policies.csv"
+    path.write_text(
+        "Policy_ID,Birth_Date,Is_Female,Is_Guaranteed,Premium,MV,GV\n"
+        "1001,01/01/1980,1,0,10,100,0\n"
+        "01001,02/02/1975,0,1,20,200,150\n"
+    )
+    with pytest.raises(ValueError, match="1001"):
+        list(get_unit_linked_policies(str(path)))
 
 
 def test_get_unit_linked_fund() -> None:
