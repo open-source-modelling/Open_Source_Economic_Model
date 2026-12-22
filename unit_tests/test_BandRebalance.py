@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from osem.AllocationClasses import AllocationBand, AllocationBands, AssetClass
+from osem.AllocationClasses import AllocationBand, AllocationBands, AllocationCell, AssetClass
 from osem.MainLoop import (
     BandedPartition,
     Holdings,
@@ -68,6 +68,18 @@ def test_breaches_are_found_on_weights(portfolio: tuple[list[Holdings], dict[str
     financials_band = AllocationBand(Sector.FINANCIALS, 0.35, 0.4)  # holds 35%, on the edge
     bands = AllocationBands([equity_band, financials_band])
     assert allocation_band_breaches(holdings, classes, sectors, bands, T0) == [equity_band]
+
+
+def test_breaches_count_purchases_as_made(portfolio: tuple[list[Holdings], dict[str, AssetClass], dict[str, Sector]]) -> None:
+    holdings, classes, sectors = portfolio
+    corporate_band = AllocationBand(AssetClass.CORPORATE_BOND, 0.2, 1.0)  # holds 10%
+    energy_band = AllocationBand(Sector.ENERGY, 0.0, 0.1)  # holds nothing
+    bands = AllocationBands([corporate_band, energy_band])
+
+    purchases = {(AssetClass.CORPORATE_BOND, Sector.ENERGY): 250.0}  # 350 and 250 of 1250
+
+    assert allocation_band_breaches(holdings, classes, sectors, bands, T0) == [corporate_band]
+    assert allocation_band_breaches(holdings, classes, sectors, bands, T0, purchases) == [energy_band]
 
 
 def test_no_bands_trades_nothing(portfolio: tuple[list[Holdings], dict[str, AssetClass], dict[str, Sector]]) -> None:
@@ -155,6 +167,17 @@ def test_nearest_banded_values_matches_least_squares_by_hand() -> None:
     np.testing.assert_allclose(values, [40 * 50 / 60, 20 * 50 / 60, 30 + 10 * 0.75, 10 + 10 * 0.25])
 
 
+def test_empty_groups_with_a_trading_weight_can_be_bought() -> None:
+    # Equities are over their 25 maximum, and corporate bonds need 10 but there are none. The two
+    # empty corporate sectors share the 10 by their trading weights, 6 to 4
+    sizes = np.array([30.0, 70.0, 0.0, 0.0])  # Equities, government bonds, two corporate sectors
+    partition = BandedPartition(np.array([0, 1, 2, 2]), np.array([0.0, 0.0, 10.0]), np.array([25.0, 100.0, 100.0]))
+
+    values = nearest_banded_values(sizes, [partition], trading_weights=np.array([30.0, 70.0, 6.0, 4.0]))
+
+    np.testing.assert_allclose(values, [25.0, 65.0, 6.0, 4.0])
+
+
 def test_a_group_with_nothing_to_buy_stays_breached(
     portfolio: tuple[list[Holdings], dict[str, AssetClass], dict[str, Sector]]
 ) -> None:
@@ -176,3 +199,186 @@ def test_rebalance_rejects_a_position_without_an_asset_class(
     del classes["GOV"]
     with pytest.raises(ValueError, match="GOV"):
         rebalance_to_bands(T0, _bank(), holdings, classes, sectors, AllocationBands([AllocationBand(AssetClass.EQUITY, 0.0, 0.6)]))
+
+
+# -------- Newly issued bonds --------
+
+GOVERNMENT_BONDS: AllocationCell = (AssetClass.GOVERNMENT_BOND, Sector.GOVERNMENT)
+CORPORATE_FINANCIALS: AllocationCell = (AssetClass.CORPORATE_BOND, Sector.FINANCIALS)
+CORPORATE_ENERGY: AllocationCell = (AssetClass.CORPORATE_BOND, Sector.ENERGY)
+CORPORATE_INDUSTRIALS: AllocationCell = (AssetClass.CORPORATE_BOND, Sector.INDUSTRIALS)
+CORPORATE_SHARES: dict[AllocationCell, float] = {
+    CORPORATE_FINANCIALS: 0.6, CORPORATE_ENERGY: 0.3, CORPORATE_INDUSTRIALS: 0.1,
+}
+
+
+@pytest.fixture
+def matured_portfolio() -> tuple[list[Holdings], dict[str, AssetClass], dict[str, Sector]]:
+    """Equities and government bonds, and one corporate bond that has matured: 0 units, price 0."""
+    equities = _holdings({"EQ_TECH": 300.0})
+    bonds = Holdings(
+        pd.DataFrame({T0: [2.0, 0.0]}, index=["GOV", "MATURED"]),
+        pd.DataFrame({T0: [350.0, 0.0]}, index=["GOV", "MATURED"]),
+    )
+    classes = {
+        "EQ_TECH": AssetClass.EQUITY, "GOV": AssetClass.GOVERNMENT_BOND, "MATURED": AssetClass.CORPORATE_BOND,
+    }
+    sectors = {"EQ_TECH": Sector.TECHNOLOGY, "GOV": Sector.GOVERNMENT, "MATURED": Sector.FINANCIALS}
+    return [equities, bonds], classes, sectors
+
+
+def test_new_bonds_meet_a_minimum_after_every_bond_has_matured(
+    matured_portfolio: tuple[list[Holdings], dict[str, AssetClass], dict[str, Sector]]
+) -> None:
+    holdings, classes, sectors = matured_portfolio
+    bands = AllocationBands([
+        AllocationBand(AssetClass.EQUITY, 0.0, 0.25), AllocationBand(AssetClass.CORPORATE_BOND, 0.10, 1.0),
+    ])
+
+    result = rebalance_to_bands(T0, _bank(), holdings, classes, sectors, bands, CORPORATE_SHARES)
+
+    # The 100 that corporate bonds need is split as the shares are
+    assert result.purchases == pytest.approx(
+        {CORPORATE_FINANCIALS: 60.0, CORPORATE_ENERGY: 30.0, CORPORATE_INDUSTRIALS: 10.0}
+    )
+    # It is paid for by the equities over their maximum, 50, and the government bonds, 50
+    equities, bonds = holdings
+    assert _value(equities, "EQ_TECH") == pytest.approx(250.0)
+    assert _value(bonds, "GOV") == pytest.approx(650.0)
+    assert result.sales == pytest.approx(100.0)
+    assert result.breaches == []
+    # The units do not hold the purchases yet: the money waits in the bank account
+    assert float(bonds.units[T0].loc["MATURED"]) == 0.0
+    assert float(result.bank_account[T0].iloc[0]) == pytest.approx(105.0)
+
+
+def test_a_purchase_is_split_by_value_or_by_share_of_the_minimum(
+    portfolio: tuple[list[Holdings], dict[str, AssetClass], dict[str, Sector]]
+) -> None:
+    # Corporate bonds need 200, which is 120, 60 and 20 by the shares. Financials holds 50 and Energy
+    # nothing, so they count for their share. Industrials holds 50, more than its share, and counts for that
+    holdings, classes, sectors = portfolio
+    bands = AllocationBands([AllocationBand(AssetClass.CORPORATE_BOND, 0.20, 1.0)])
+
+    result = rebalance_to_bands(T0, _bank(), holdings, classes, sectors, bands, CORPORATE_SHARES)
+
+    # The 100 that is missing is split 120 to 60 to 50
+    assert result.purchases == pytest.approx({
+        CORPORATE_FINANCIALS: 100 * 120 / 230, CORPORATE_ENERGY: 100 * 60 / 230, CORPORATE_INDUSTRIALS: 100 * 50 / 230,
+    })
+    assert result.breaches == []
+
+
+def test_a_sector_at_its_maximum_leaves_the_rest_to_the_other_sectors(
+    matured_portfolio: tuple[list[Holdings], dict[str, AssetClass], dict[str, Sector]]
+) -> None:
+    holdings, classes, sectors = matured_portfolio
+    bands = AllocationBands([
+        AllocationBand(AssetClass.CORPORATE_BOND, 0.10, 1.0), AllocationBand(Sector.FINANCIALS, 0.0, 0.05),
+    ])
+
+    result = rebalance_to_bands(T0, _bank(), holdings, classes, sectors, bands, CORPORATE_SHARES)
+
+    # Financials stops at 50. The 10 it cannot take goes to the others, 3 to 1 as their shares
+    assert result.purchases == pytest.approx(
+        {CORPORATE_FINANCIALS: 50.0, CORPORATE_ENERGY: 37.5, CORPORATE_INDUSTRIALS: 12.5}
+    )
+    assert result.breaches == []
+
+
+def test_bonds_already_held_keep_their_units_when_new_bonds_are_bought(
+    portfolio: tuple[list[Holdings], dict[str, AssetClass], dict[str, Sector]]
+) -> None:
+    holdings, classes, sectors = portfolio
+    bands = AllocationBands([AllocationBand(AssetClass.EQUITY, 0.0, 0.6)])
+    issuable_shares = {GOVERNMENT_BONDS: 1.0, CORPORATE_FINANCIALS: 1.0}
+
+    result = rebalance_to_bands(T0, _bank(), holdings, classes, sectors, bands, issuable_shares)
+
+    equities, bonds = holdings
+    # The 100 from the equities is split 200 to 50 to 50, as it is when the bonds are scaled up
+    assert result.purchases == pytest.approx({GOVERNMENT_BONDS: 200 / 3, CORPORATE_FINANCIALS: 50 / 3})
+    assert float(bonds.units[T0].loc["GOV"]) == 100.0
+    assert float(bonds.units[T0].loc["CORP_FIN"]) == 25.0
+    # No new bonds in Industrials, so the one held is scaled up. The equities are scaled down
+    assert _value(bonds, "CORP_IND") == pytest.approx(50.0 * 4 / 3)
+    assert _value(equities, "EQ_FIN") == pytest.approx(300.0 * 600 / 700)
+    assert result.breaches == []
+
+
+def test_cash_and_assets_together_keep_their_value_when_new_bonds_are_bought(
+    portfolio: tuple[list[Holdings], dict[str, AssetClass], dict[str, Sector]]
+) -> None:
+    holdings, classes, sectors = portfolio
+    bands = AllocationBands([
+        AllocationBand(AssetClass.CORPORATE_BOND, 0.25, 1.0), AllocationBand(Sector.INDUSTRIALS, 0.0, 0.12),
+    ])
+
+    result = rebalance_to_bands(T0, _bank(), holdings, classes, sectors, bands, CORPORATE_SHARES)
+
+    invested = portfolio_market_value(holdings, T0)
+    assert result.breaches == []
+    assert result.sales == pytest.approx(1000.0 - invested)
+    assert sum(result.purchases.values()) == pytest.approx(1000.0 - invested)
+    assert float(result.bank_account[T0].iloc[0]) + invested == pytest.approx(1005.0)
+
+
+def test_nothing_is_bought_when_every_weight_is_inside_its_band(
+    portfolio: tuple[list[Holdings], dict[str, AssetClass], dict[str, Sector]]
+) -> None:
+    holdings, classes, sectors = portfolio
+    bands = AllocationBands([AllocationBand(AssetClass.CORPORATE_BOND, 0.10, 1.0)])
+
+    result = rebalance_to_bands(T0, _bank(), holdings, classes, sectors, bands, CORPORATE_SHARES)
+
+    assert result.purchases == {}
+    assert float(result.bank_account[T0].iloc[0]) == 5.0
+
+
+def test_an_empty_sector_is_not_bought_when_corporate_bonds_are_sold(
+    portfolio: tuple[list[Holdings], dict[str, AssetClass], dict[str, Sector]]
+) -> None:
+    # Corporate bonds are over their maximum, so Energy, where the only bond has matured, is left empty
+    (equities, _), classes, sectors = portfolio
+    bonds = _holdings({"GOV": 200.0, "CORP_IND": 50.0, "CORP_FIN": 50.0, "MATURED": 0.0})
+    classes["MATURED"], sectors["MATURED"] = AssetClass.CORPORATE_BOND, Sector.ENERGY
+    bands = AllocationBands([AllocationBand(AssetClass.CORPORATE_BOND, 0.05, 0.08)])
+
+    result = rebalance_to_bands(T0, _bank(), [equities, bonds], classes, sectors, bands, CORPORATE_SHARES)
+
+    assert result.purchases == {}
+    assert result.breaches == []
+    assert float(bonds.units[T0].loc["MATURED"]) == 0.0
+    assert asset_class_market_values([equities, bonds], classes, T0)[AssetClass.CORPORATE_BOND] == pytest.approx(80.0)
+
+
+@pytest.mark.parametrize("excess, purchases", [(0.4, {}), (4.0, {CORPORATE_FINANCIALS: 0.05})])
+def test_a_purchase_below_a_cent_on_200_million_is_left_out(
+    excess: float, purchases: dict[AllocationCell, float]
+) -> None:
+    # The equities are over their 60% maximum by the excess, of which 1/80 would go to new corporate bonds
+    holdings = [_holdings({"EQ_TECH": 120e6 + excess}), _holdings({"GOV": 79e6 - excess, "CORP_FIN": 1e6})]
+    classes = {
+        "EQ_TECH": AssetClass.EQUITY, "GOV": AssetClass.GOVERNMENT_BOND, "CORP_FIN": AssetClass.CORPORATE_BOND,
+    }
+    sectors = {"EQ_TECH": Sector.TECHNOLOGY, "GOV": Sector.GOVERNMENT, "CORP_FIN": Sector.FINANCIALS}
+    bands = AllocationBands([AllocationBand(AssetClass.EQUITY, 0.0, 0.6)])
+
+    result = rebalance_to_bands(T0, _bank(), holdings, classes, sectors, bands, CORPORATE_SHARES)
+
+    assert result.sales == pytest.approx(excess, rel=1e-4)
+    assert result.purchases == pytest.approx(purchases, rel=1e-4)
+    assert result.breaches == []
+
+
+def test_new_bonds_do_not_help_an_empty_group_of_another_asset_class(
+    portfolio: tuple[list[Holdings], dict[str, AssetClass], dict[str, Sector]]
+) -> None:
+    holdings, classes, sectors = portfolio
+    index_band = AllocationBand(AssetClass.TOTAL_RETURN_INDEX, 0.05, 0.5)
+    bands = AllocationBands([index_band, AllocationBand(AssetClass.CORPORATE_BOND, 0.20, 1.0)])
+
+    result = rebalance_to_bands(T0, _bank(), holdings, classes, sectors, bands, CORPORATE_SHARES)
+
+    assert result.breaches == [index_band]
+    assert sum(result.purchases.values()) == pytest.approx(100.0)

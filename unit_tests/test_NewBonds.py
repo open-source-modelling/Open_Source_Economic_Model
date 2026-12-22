@@ -1,7 +1,8 @@
 """Tests for newly issued bonds: the two input files, the par coupon rate, the assumptions taken
-from the starting portfolio, and the bonds that are created."""
+from the starting portfolio, the bonds that are created, and how they are added to the bond tables."""
 from datetime import date, timedelta
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import numpy.typing as npt
@@ -9,6 +10,7 @@ import pandas as pd
 import pytest
 from dateutil.relativedelta import relativedelta
 
+from osem.AllocationClasses import AllocationBand, AllocationBands, AllocationCell, AssetClass
 from osem.BondClasses import BondPortfolio, CorpBond, GovBond, bonds_by_asset_id
 from osem.CurvesClass import Curves
 from osem.FrequencyClass import Frequency
@@ -19,11 +21,24 @@ from osem.ImportData import (
     get_settings,
     import_SWEiopa,
 )
+from osem.MainLoop import (
+    BondTables,
+    Holdings,
+    add_new_bonds,
+    allocation_band_breaches,
+    create_cashflow_dataframe,
+    find_terminated_positions,
+    liquidate_positions,
+    process_expired_cf,
+    rebalance_to_bands,
+)
 from osem.NewBondClasses import (
+    NewBondAssumptions,
     NewBondTerms,
     NewCorporateBondTerms,
     NewGovernmentBondTerms,
     create_new_bond,
+    create_new_bonds,
     derive_new_bond_assumptions,
 )
 from osem.SectorClass import Sector
@@ -347,6 +362,26 @@ def test_government_terms_without_a_starting_government_bond_are_rejected() -> N
         )
 
 
+CORPORATE_FINANCIALS: AllocationCell = (AssetClass.CORPORATE_BOND, Sector.FINANCIALS)
+CORPORATE_ENERGY: AllocationCell = (AssetClass.CORPORATE_BOND, Sector.ENERGY)
+GOVERNMENT_BONDS: AllocationCell = (AssetClass.GOVERNMENT_BOND, Sector.GOVERNMENT)
+
+
+def test_issuable_shares() -> None:
+    shares = {Sector.FINANCIALS: 0.75, Sector.ENERGY: 0.25}
+    spreads = {Sector.FINANCIALS: 0.004, Sector.ENERGY: 0.005}
+
+    assert NewBondAssumptions(spreads, shares, 0.0).issuable_shares() == {
+        CORPORATE_FINANCIALS: 0.75, CORPORATE_ENERGY: 0.25, GOVERNMENT_BONDS: 1.0,
+    }
+    # Each type can be switched off on its own. A government spread of 0 is not the same as none
+    assert NewBondAssumptions(spreads, shares, None).issuable_shares() == {
+        CORPORATE_FINANCIALS: 0.75, CORPORATE_ENERGY: 0.25,
+    }
+    assert NewBondAssumptions({}, {}, 0.0).issuable_shares() == {GOVERNMENT_BONDS: 1.0}
+    assert NewBondAssumptions({}, {}, None).issuable_shares() == {}
+
+
 # -------- Creating the bond --------
 
 FINANCIALS_TERMS = NewCorporateBondTerms(Sector.FINANCIALS, 10, Frequency.ANNUAL)
@@ -433,3 +468,240 @@ def test_new_bond_pays_from_one_period_after_issue_until_maturity(issue_date: da
 def test_a_new_bond_needs_an_amount_above_0(amount: float) -> None:
     with pytest.raises(ValueError, match="Units must be greater than 0"):
         create_new_bond(FINANCIALS_TERMS, 0.004, date(2031, 4, 29), amount, 8, SlopedCurve(0.03))
+
+
+ASSUMPTIONS = NewBondAssumptions(
+    corporate_spreads={Sector.FINANCIALS: 0.004, Sector.ENERGY: 0.005},
+    corporate_shares={Sector.FINANCIALS: 0.75, Sector.ENERGY: 0.25},
+    government_spread=0.001,
+)
+
+
+def test_create_new_bonds_creates_one_bond_for_each_purchase() -> None:
+    corporate_terms = {
+        Sector.FINANCIALS: FINANCIALS_TERMS, Sector.ENERGY: NewCorporateBondTerms(Sector.ENERGY, 5, Frequency.ANNUAL),
+    }
+    purchases = {CORPORATE_ENERGY: 100.0, GOVERNMENT_BONDS: 200.0, CORPORATE_FINANCIALS: 300.0}
+
+    bonds = create_new_bonds(
+        purchases, corporate_terms, GOVERNMENT_TERMS, ASSUMPTIONS, date(2031, 4, 29), 8, SlopedCurve(0.03)
+    )
+
+    assert [(bond.sector, bond.zspread, bond.maturity_date.year) for bond in bonds] == [
+        (Sector.ENERGY, 0.005, 2036), (Sector.GOVERNMENT, 0.001, 2046), (Sector.FINANCIALS, 0.004, 2041),
+    ]
+    assert [bond.units * bond.market_price for bond in bonds] == pytest.approx([100.0, 200.0, 300.0])
+    assert [type(bond) for bond in bonds] == [CorpBond, GovBond, CorpBond]
+
+
+@pytest.mark.parametrize("cell", [CORPORATE_ENERGY, GOVERNMENT_BONDS])
+def test_create_new_bonds_needs_terms_for_every_purchase(cell: AllocationCell) -> None:
+    with pytest.raises(ValueError, match=f"new {cell[0]} in {cell[1]}"):
+        create_new_bonds(
+            {cell: 100.0},
+            {Sector.FINANCIALS: FINANCIALS_TERMS},
+            None,
+            ASSUMPTIONS,
+            date(2031, 4, 29),
+            8,
+            SlopedCurve(0.03),
+        )
+
+
+# -------- Adding the bond to the bond tables --------
+
+def _bond_tables(portfolio: BondPortfolio, start_date: date, current_date: date) -> BondTables:
+    """The bond tables as they are at current_date in a run that started at start_date."""
+    price, zspread, units = portfolio.init_bond_portfolio_to_dataframe(start_date)
+    price[current_date] = price[start_date]
+    units[current_date] = units[start_date]
+    coupon_flows = portfolio.create_coupon_flows(start_date)
+    notional_flows = portfolio.create_maturity_flows()
+    coupon_dates = portfolio.unique_dates_profile(coupon_flows)
+    notional_dates = portfolio.unique_dates_profile(notional_flows)
+    _, coupons, _ = process_expired_cf(
+        coupon_dates, current_date, create_cashflow_dataframe(coupon_flows, coupon_dates), units
+    )
+    notionals = create_cashflow_dataframe(notional_flows, notional_dates)
+    units = liquidate_positions(units, find_terminated_positions(notional_dates, current_date, notionals), current_date)
+    _, notionals, _ = process_expired_cf(notional_dates, current_date, notionals, units)
+    return BondTables(price, zspread, units, coupons, notionals)
+
+
+def _dates(table: pd.DataFrame) -> list[date]:
+    return cast(list[date], table.columns.tolist())
+
+
+def _row(table: pd.DataFrame, asset_id: str) -> dict[date, float]:
+    """The values other than 0 in one row, by date."""
+    values = {a_date: float(table[a_date].loc[asset_id]) for a_date in _dates(table)}
+    return {a_date: value for a_date, value in values.items() if value != 0}
+
+
+@pytest.mark.parametrize("issue_date", [
+    date(2025, 4, 29),  # Every old bond still has payments to make
+    date(2041, 4, 29),  # Every old bond has matured, so no payment dates are left
+])
+def test_new_bonds_get_one_row_in_every_bond_table(portfolio: BondPortfolio, issue_date: date) -> None:
+    tables = _bond_tables(portfolio, T0, issue_date)
+    old_ids = list(portfolio.bonds)
+    bank_account = pd.DataFrame({issue_date: [1000.0]})
+    new_bonds = [
+        create_new_bond(FINANCIALS_TERMS, 0.004, issue_date, 300.0, 8, SlopedCurve(0.03)),
+        create_new_bond(GOVERNMENT_TERMS, 0.001, issue_date, 200.0, 8, SlopedCurve(0.03)),
+    ]
+
+    updated, bank_account = add_new_bonds(issue_date, bank_account, tables, new_bonds)
+
+    for table, old_table in [
+        (updated.price, tables.price),
+        (updated.zspread, tables.zspread),
+        (updated.units, tables.units),
+        (updated.coupons, tables.coupons),
+        (updated.notionals, tables.notionals),
+    ]:
+        assert table.index.tolist() == old_ids + [bond.asset_id for bond in new_bonds]
+        assert _dates(table) == sorted({*_dates(table)})
+        assert np.isfinite(np.asarray(table, dtype=np.float64)).all()  # No missing values
+        # The rows of the old bonds hold what they held, and 0 on the dates that are new
+        for a_date in _dates(table):
+            old_values = old_table[a_date].tolist() if a_date in _dates(old_table) else [0.0] * len(old_ids)
+            assert table[a_date].tolist()[:len(old_ids)] == old_values
+    for bond in new_bonds:
+        # Nothing is held, and nothing has a price, before the issue date
+        assert _row(updated.price, bond.asset_id) == {issue_date: bond.market_price}
+        assert _row(updated.units, bond.asset_id) == {issue_date: bond.units}
+        assert _row(updated.zspread, bond.asset_id) == {T0: bond.zspread}
+        # Coupons from one period after issue until maturity, and then the notional
+        coupons = _row(updated.coupons, bond.asset_id)
+        assert min(coupons) == issue_date + relativedelta(months=12 // bond.frequency)
+        assert max(coupons) == bond.maturity_date
+        assert len(coupons) == (bond.maturity_date.year - issue_date.year) * bond.frequency
+        assert set(coupons.values()) == {bond.coupon_amount()}
+        assert _row(updated.notionals, bond.asset_id) == {bond.maturity_date: 100.0}
+    assert float(bank_account[issue_date].iloc[0]) == pytest.approx(500.0)
+
+
+def test_without_new_bonds_the_tables_and_the_cash_stay_as_they_are(portfolio: BondPortfolio) -> None:
+    tables = _bond_tables(portfolio, T0, date(2031, 4, 29))
+    bank_account = pd.DataFrame({date(2031, 4, 29): [1000.0]})
+
+    updated, updated_account = add_new_bonds(date(2031, 4, 29), bank_account, tables, [])
+
+    assert updated is tables
+    assert updated_account is bank_account
+    assert create_new_bonds({}, {}, None, ASSUMPTIONS, date(2031, 4, 29), 8, SlopedCurve(0.03)) == []
+
+
+def test_new_bonds_are_repriced_from_the_tables(portfolio: BondPortfolio) -> None:
+    # On the issue date, the row in the tables gives the price at which the bond was bought
+    issue_date = date(2031, 4, 29)
+    curves = SlopedCurve(0.02, slope=0.001)
+    bond = create_new_bond(FINANCIALS_TERMS, 0.004, issue_date, 300.0, 8, curves)
+    tables, _ = add_new_bonds(
+        issue_date, pd.DataFrame({issue_date: [300.0]}), _bond_tables(portfolio, T0, issue_date), [bond]
+    )
+    portfolio.add(bond)
+
+    price = portfolio.price_bond_portfolio(
+        tables.coupons, tables.notionals, 8, curves, tables.zspread, tables.price, issue_date
+    )
+
+    assert float(price[issue_date].loc[bond.asset_id]) == pytest.approx(100.0, abs=1e-8)
+
+
+@pytest.mark.parametrize("frequency", [Frequency.ANNUAL, Frequency.BIANNUAL])
+def test_a_new_bond_pays_its_coupons_and_is_repaid_once(portfolio: BondPortfolio, frequency: Frequency) -> None:
+    issue_date = date(2041, 4, 29)  # Every old bond has matured, so all the cash comes from the new one
+    bond = create_new_bond(
+        NewCorporateBondTerms(Sector.FINANCIALS, 3, frequency), 0.004, issue_date, 5000.0, 8, SlopedCurve(0.03)
+    )
+    tables, _ = add_new_bonds(
+        issue_date, pd.DataFrame({issue_date: [5000.0]}), _bond_tables(portfolio, T0, issue_date), [bond]
+    )
+    units, coupons, notionals = tables.units, tables.coupons, tables.notionals
+    coupon_dates, notional_dates = _dates(coupons), _dates(notionals)
+
+    paid: list[tuple[float, float, float]] = []  # Coupons, notional and units left, one year after another
+    for years in range(1, 5):
+        previous_date, current_date = issue_date + relativedelta(years=years - 1), issue_date + relativedelta(years=years)
+        units[current_date] = units[previous_date]
+        coupon, coupons, coupon_dates = process_expired_cf(coupon_dates, current_date, coupons, units)
+        matured_ids = find_terminated_positions(notional_dates, current_date, notionals)
+        notional, notionals, notional_dates = process_expired_cf(notional_dates, current_date, notionals, units)
+        units = liquidate_positions(units, matured_ids, current_date)
+        paid.append((coupon, notional, float(units[current_date].loc[bond.asset_id])))
+
+    yearly_coupons = bond.units * bond.coupon_amount() * frequency
+    assert paid == [
+        pytest.approx((yearly_coupons, 0.0, bond.units)),
+        pytest.approx((yearly_coupons, 0.0, bond.units)),
+        pytest.approx((yearly_coupons, bond.units * 100.0, 0.0)),
+        (0.0, 0.0, 0.0),
+    ]
+
+
+def test_an_asset_id_that_is_already_in_use_is_rejected(portfolio: BondPortfolio) -> None:
+    issue_date = date(2031, 4, 29)
+    bond = create_new_bond(FINANCIALS_TERMS, 0.004, issue_date, 300.0, 8, SlopedCurve(0.03))
+    tables = _bond_tables(portfolio, T0, issue_date)
+    bank_account = pd.DataFrame({issue_date: [1000.0]})
+
+    with pytest.raises(ValueError, match="used by two bonds"):
+        add_new_bonds(issue_date, bank_account, tables, [bond, bond])
+    tables, bank_account = add_new_bonds(issue_date, bank_account, tables, [bond])
+    with pytest.raises(ValueError, match="already in use: NEW-Corporate_Bond-Financials-2031"):
+        add_new_bonds(issue_date, bank_account, tables, [bond])
+
+    assert float(bank_account[issue_date].iloc[0]) == pytest.approx(700.0)  # Paid for once
+
+
+def test_buying_new_bonds_meets_the_bands_and_leaves_the_cash_as_it_was(portfolio: BondPortfolio) -> None:
+    # Rebalancing, creating the bonds and adding them to the tables, as main.py does on each date.
+    # Every corporate bond has matured, and government bonds are below their minimum
+    current_date = date(2031, 4, 29)
+    equities = Holdings(
+        pd.DataFrame({current_date: [10.0]}, index=["EQUITY"]), pd.DataFrame({current_date: [80.0]}, index=["EQUITY"])
+    )
+    tables = _bond_tables(portfolio, T0, current_date)
+    bank_account = pd.DataFrame({current_date: [7.0]})
+    sectors = {"EQUITY": Sector.TECHNOLOGY, **portfolio.sectors()}
+    asset_classes = {
+        asset_id: AssetClass.EQUITY if asset_id == "EQUITY"
+        else AssetClass.GOVERNMENT_BOND if sector is Sector.GOVERNMENT
+        else AssetClass.CORPORATE_BOND
+        for asset_id, sector in sectors.items()
+    }
+    bands = AllocationBands([
+        AllocationBand(AssetClass.CORPORATE_BOND, 0.10, 0.30), AllocationBand(AssetClass.GOVERNMENT_BOND, 0.40, 0.75),
+    ])
+    assert len(allocation_band_breaches([equities, Holdings(tables.price, tables.units)], asset_classes, sectors, bands, current_date)) == 2
+
+    result = rebalance_to_bands(
+        current_date,
+        bank_account,
+        [equities, Holdings(tables.price, tables.units)],
+        asset_classes,
+        sectors,
+        bands,
+        ASSUMPTIONS.issuable_shares(),
+    )
+    new_bonds = create_new_bonds(
+        result.purchases,
+        {sector: NewCorporateBondTerms(sector, 10, Frequency.ANNUAL) for sector in (Sector.FINANCIALS, Sector.ENERGY)},
+        GOVERNMENT_TERMS,
+        ASSUMPTIONS,
+        current_date,
+        8,
+        SlopedCurve(0.03),
+    )
+    tables, bank_account = add_new_bonds(current_date, result.bank_account, tables, new_bonds)
+
+    for bond in new_bonds:
+        sectors[bond.asset_id] = bond.sector
+        asset_classes[bond.asset_id] = AssetClass.GOVERNMENT_BOND if isinstance(bond, GovBond) else AssetClass.CORPORATE_BOND
+    assert len(new_bonds) == 3
+    assert result.breaches == []
+    holdings = [equities, Holdings(tables.price, tables.units)]
+    assert allocation_band_breaches(holdings, asset_classes, sectors, bands, current_date) == []
+    assert float(bank_account[current_date].iloc[0]) == pytest.approx(7.0)

@@ -60,24 +60,45 @@ def _random_case(
     return sizes, partitions, cells
 
 
-def _feasible_cases(count: int) -> List[Tuple[npt.NDArray[np.float64], List[BandedPartition], npt.NDArray[np.float64]]]:
-    """Random cases whose bands can all be met, each with the solver's answer."""
+# The sizes, the trading weights and the bands of a case, and the solver's answer
+FeasibleCase = Tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], List[BandedPartition], npt.NDArray[np.float64]]
+
+
+def _feasible_cases(count: int) -> List[FeasibleCase]:
+    """Random cases whose bands can all be met, each with the solver's answer. The trading weights are the sizes."""
     rng = np.random.default_rng(20261215)
-    cases: List[Tuple[npt.NDArray[np.float64], List[BandedPartition], npt.NDArray[np.float64]]] = []
+    cases: List[FeasibleCase] = []
     while len(cases) < count:
         sizes, partitions, _ = _random_case(rng)
         values = nearest_banded_values(sizes, partitions)
         if _violation(values, partitions) <= 1e-10 * float(np.sum(sizes)):
-            cases.append((sizes, partitions, values))
+            cases.append((sizes, sizes, partitions, values))
     return cases
 
 
-FEASIBLE_CASES = _feasible_cases(40)
+def _feasible_cases_with_empty_cells(count: int) -> List[FeasibleCase]:
+    """The same, but about a third of the cells are worth nothing and still have a trading weight."""
+    rng = np.random.default_rng(20261222)
+    cases: List[FeasibleCase] = []
+    while len(cases) < count:
+        trading_weights, partitions, _ = _random_case(rng)
+        held = rng.random(len(trading_weights)) > 1 / 3
+        if held.all() or not held.any():
+            continue
+        sizes = trading_weights * held
+        sizes *= float(np.sum(trading_weights)) / float(np.sum(sizes))  # The bands are amounts of this total
+        values = nearest_banded_values(sizes, partitions, trading_weights)
+        if _violation(values, partitions) <= 1e-10 * float(np.sum(sizes)):
+            cases.append((sizes, trading_weights, partitions, values))
+    return cases
+
+
+FEASIBLE_CASES = _feasible_cases(40) + _feasible_cases_with_empty_cells(40)
 
 
 @pytest.mark.parametrize("case", range(len(FEASIBLE_CASES)))
 def test_nearest_banded_values_is_feasible(case: int) -> None:
-    sizes, partitions, values = FEASIBLE_CASES[case]
+    sizes, _, partitions, values = FEASIBLE_CASES[case]
     total = float(np.sum(sizes))
 
     assert float(np.sum(values)) == pytest.approx(total, rel=1e-12)
@@ -87,14 +108,14 @@ def test_nearest_banded_values_is_feasible(case: int) -> None:
 
 @pytest.mark.parametrize("case", range(len(FEASIBLE_CASES)))
 def test_nearest_banded_values_is_the_least_trading_answer(case: int) -> None:
-    # The answer x minimises f(y) = sum((y - s)^2 / s) over a convex set, so for every other
-    # point y of that set the gradient of f at x points away from y:
-    # sum(2 (x - s) / s * (y - x)) >= 0. The answers for other starting sizes with the same
+    # The answer x minimises f(y) = sum((y - s)^2 / w) over a convex set, where w are the trading
+    # weights, so for every other point y of that set the gradient of f at x points away from y:
+    # sum(2 (x - s) / w * (y - x)) >= 0. The answers for other starting sizes with the same
     # total and bands are such points y. A solver that stopped early, or found a point that
     # meets the bands but trades more than needed, fails this for some y.
-    sizes, partitions, values = FEASIBLE_CASES[case]
+    sizes, trading_weights, partitions, values = FEASIBLE_CASES[case]
     total = float(np.sum(sizes))
-    gradient = 2.0 * (values - sizes) / sizes
+    gradient = 2.0 * (values - sizes) / trading_weights
     rng = np.random.default_rng(case)
     for _ in range(5):
         other_sizes = rng.lognormal(0.0, 1.5, len(sizes))
@@ -107,11 +128,13 @@ def test_nearest_banded_values_is_the_least_trading_answer(case: int) -> None:
 
 @pytest.mark.parametrize("case", range(len(FEASIBLE_CASES)))
 def test_nearest_banded_values_does_not_depend_on_the_order_of_the_cells(case: int) -> None:
-    sizes, partitions, values = FEASIBLE_CASES[case]
+    sizes, trading_weights, partitions, values = FEASIBLE_CASES[case]
     order = np.random.default_rng(case).permutation(len(sizes))
     shuffled = [BandedPartition(p.groups[order], p.lower, p.upper) for p in partitions]
 
-    np.testing.assert_allclose(nearest_banded_values(sizes[order], shuffled), values[order], atol=1e-8 * float(np.sum(sizes)))
+    shuffled_values = nearest_banded_values(sizes[order], shuffled, trading_weights[order])
+
+    np.testing.assert_allclose(shuffled_values, values[order], atol=1e-8 * float(np.sum(sizes)))
 
 
 def test_nearest_banded_values_keeps_the_total_when_the_bands_conflict() -> None:

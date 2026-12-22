@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 from dateutil.relativedelta import relativedelta
 
+from osem.AllocationClasses import AllocationCell, AssetClass
 from osem.BondClasses import BondPortfolio, CorpBond, GovBond
 from osem.CurvesClass import Curves
 from osem.FrequencyClass import Frequency
@@ -91,6 +92,28 @@ class NewBondAssumptions:
     corporate_spreads: Dict[Sector, float]
     corporate_shares: Dict[Sector, float]
     government_spread: Optional[float]
+
+    def issuable_shares(self) -> Dict[AllocationCell, float]:
+        """
+        List where newly issued bonds can be bought, for rebalance_to_bands.
+
+        Parameters
+        ----------
+        self: NewBondAssumptions
+
+        Returns
+        -------
+        Dict[AllocationCell, float]
+            The asset class and sector of each kind of new bond, with its share of the asset
+            class: corporate_shares for the corporate bonds, and 1 for the government bonds,
+            which are all in one sector. Empty if no new bonds are bought.
+        """
+        shares: Dict[AllocationCell, float] = {
+            (AssetClass.CORPORATE_BOND, sector): share for sector, share in self.corporate_shares.items()
+        }
+        if self.government_spread is not None:
+            shares[(AssetClass.GOVERNMENT_BOND, Sector.GOVERNMENT)] = 1.0
+        return shares
 
 
 def starting_value_and_spread(
@@ -273,3 +296,55 @@ def create_new_bond(
         spread=spread,
     )
     return replace(bond, units=amount / price, market_price=price)
+
+
+def create_new_bonds(
+    purchases: Dict[AllocationCell, float],
+    corporate_terms: Dict[Sector, NewCorporateBondTerms],
+    government_terms: Optional[NewGovernmentBondTerms],
+    assumptions: NewBondAssumptions,
+    issue_date: date,
+    proj_period: int,
+    curves: Curves,
+) -> List[Union[CorpBond, GovBond]]:
+    """
+    Create the bonds that rebalancing buys on one date: one newly issued bond for each amount.
+
+    Parameters
+    ----------
+    purchases: Dict[AllocationCell, float]
+        The amount to spend in each asset class and sector, from rebalance_to_bands
+    corporate_terms: Dict[Sector, NewCorporateBondTerms]
+        The terms of new corporate bonds by sector, from get_new_corporate_bonds
+    government_terms: Optional[NewGovernmentBondTerms]
+        The terms of new government bonds, from get_new_government_bonds
+    assumptions: NewBondAssumptions
+        The spreads of new bonds, from derive_new_bond_assumptions
+    issue_date: date
+        The date on which the bonds are issued and bought
+    proj_period: int
+        Projection year of issue_date (0 at the modelling date), which selects the projected curve
+    curves: Curves
+        Instance of the Curves class with calibrated term structure
+
+    Returns
+    -------
+    List[Union[CorpBond, GovBond]]
+        The new positions, in the order of purchases (see create_new_bond)
+
+    Raises
+    ------
+    ValueError
+        If there is an amount for bonds that have no terms or no spread
+    """
+    bonds: List[Union[CorpBond, GovBond]] = []
+    for (asset_class, sector), amount in purchases.items():
+        terms: Optional[NewBondTerms]
+        if asset_class is AssetClass.GOVERNMENT_BOND:
+            terms, spread = government_terms, assumptions.government_spread
+        else:
+            terms, spread = corporate_terms.get(sector), assumptions.corporate_spreads.get(sector)
+        if terms is None or spread is None:
+            raise ValueError(f"There are no terms or no spread to issue a new {asset_class} in {sector} with")
+        bonds.append(create_new_bond(terms, spread, issue_date, amount, proj_period, curves))
+    return bonds

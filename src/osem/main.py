@@ -4,14 +4,14 @@ import logging
 import pandas as pd
 import numpy as np
 from datetime import date
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, cast
 from osem.CurvesClass import Curves
 from osem.SocietyClass import Society
 from osem.BondClasses import BondPortfolio, CorpBond, FixedCouponBond, GovBond, bonds_by_asset_id
 from osem.ConfigurationClass import Configuration
 from osem.EquityClasses import EquitySharePortfolio
 from osem.IndexClasses import TotalReturnIndexPortfolio, indices_by_asset_id
-from osem.NewBondClasses import derive_new_bond_assumptions
+from osem.NewBondClasses import create_new_bonds, derive_new_bond_assumptions
 from osem.AllocationClasses import AssetClass
 from osem.SectorClass import Sector, sector_column
 from osem.UnitLinkedClasses import UnitLinkedPortfolio, UnitLinkedFund, UnitLinkedPolicy
@@ -36,6 +36,8 @@ from osem.TraceClass import tracer
 from osem.MainLoop import (
     rebalance_to_bands,
     allocation_band_breaches,
+    add_new_bonds,
+    BondTables,
     create_cashflow_dataframe,
     create_liabilities_df,
     check_unique_asset_ids,
@@ -114,6 +116,8 @@ def main() -> None:
     5. Closes matured bonds, then trades proportionally to drive the bank account toward zero.
        On the last date it only sells to cover a shortfall and never invests a surplus, so the
        run ends with the assets still held at market value and the cash left as cash
+    6. Rebalances to the strategic asset allocation bands. Where bonds have to be bought and the
+       new bond files have their terms, it buys newly issued bonds
 
     Results are written to Results.csv in the output folder set in ALM.ini, along with
     UL_Policy_History.csv in unit_linked mode and the Report.html run report.
@@ -216,9 +220,9 @@ def main() -> None:
     # Each asset class has its own DataFrames, but an asset id names one position across the
     # whole portfolio, so no two asset classes may use the same id
     check_unique_asset_ids({"equity": eq_input, "bond": bond_input, "index": ix_ptf.indices})
-    # The sector of every position, looked up by asset id. Static, like the assets themselves
+    # The sector of every position, looked up by asset id. Newly issued bonds are added when bought
     asset_sectors: Dict[str, Sector] = {**eq_ptf.sectors(), **bd_ptf.sectors(), **ix_ptf.sectors()}
-    # The asset class of every position, for the allocation bands. Static, like the sectors
+    # The asset class of every position, for the allocation bands. Kept up to date like the sectors
     position_asset_classes: Dict[str, AssetClass] = {
         **{asset_id: AssetClass.EQUITY for asset_id in eq_input},
         **{asset_id: AssetClass.CORPORATE_BOND for asset_id in corp_ids},
@@ -403,8 +407,7 @@ def main() -> None:
     bd_zspread_df=bd_ptf.calibrate_bond_portfolio(zspread_df=bd_zspread_df, settings=settings, proj_period=proj_period, curves=curves)
 
     logger.info("Take the spreads of newly issued bonds from the starting portfolio")
-    # Stops the run if a row of the new bond files has no starting bonds to take its spread from.
-    # The main loop does not buy new bonds yet: until it does, these numbers are only logged
+    # Stops the run if a row of the new bond files has no starting bonds to take its spread from
     new_bond_assumptions = derive_new_bond_assumptions(
         bond_portfolio=bd_ptf,
         zspreads=bd_zspread_df[settings.modelling_date],
@@ -589,6 +592,7 @@ def main() -> None:
             position_asset_classes=position_asset_classes,
             asset_sectors=asset_sectors,
             bands=bands,
+            issuable_shares=new_bond_assumptions.issuable_shares(),
         )
         eq_units_df, bd_units_df, ix_units_df = band_rebalance.units
         bank_account = band_rebalance.bank_account
@@ -598,6 +602,42 @@ def main() -> None:
                 f"({band.min_weight} to {band.max_weight})"
             )
 
+        logger.info("Buy newly issued bonds where rebalancing has to buy bonds")
+        # The money for them is still in the bank account. Nothing is bought, and nothing changes
+        # here, on a date when no bonds are needed or when the new bond files hold only a header
+        new_bonds = create_new_bonds(
+            purchases=band_rebalance.purchases,
+            corporate_terms=new_corporate_terms,
+            government_terms=new_government_terms,
+            assumptions=new_bond_assumptions,
+            issue_date=current_date,
+            proj_period=proj_period + 1,  # The projection year of current_date, as for the repricing
+            curves=curves,
+        )
+        bond_tables, bank_account = add_new_bonds(
+            current_date=current_date,
+            bank_account=bank_account,
+            bond_tables=BondTables(
+                price=bd_price_df, zspread=bd_zspread_df, units=bd_units_df, coupons=cpn_df, notionals=not_df
+            ),
+            new_bonds=new_bonds,
+        )
+        bd_price_df = bond_tables.price
+        bd_zspread_df = bond_tables.zspread
+        bd_units_df = bond_tables.units
+        cpn_df = bond_tables.coupons
+        not_df = bond_tables.notionals
+        unique_cpn_dates = cast(List[date], cpn_df.columns.tolist())
+        unique_not_dates = cast(List[date], not_df.columns.tolist())
+        # Every lookup by asset id that was made before the loop needs the new bonds too
+        for new_bond in new_bonds:
+            bd_ptf.add(new_bond)
+        corp_ids = bd_ptf.asset_ids_of(CorpBond)
+        gov_ids = bd_ptf.asset_ids_of(GovBond)
+        asset_sectors.update(bd_ptf.sectors())
+        position_asset_classes.update({asset_id: AssetClass.CORPORATE_BOND for asset_id in corp_ids})
+        position_asset_classes.update({asset_id: AssetClass.GOVERNMENT_BOND for asset_id in gov_ids})
+        logger.info(f"Bought {len(new_bonds)} newly issued bonds for {sum(band_rebalance.purchases.values()):,.2f}")
 
         logger.info("Log final positions and prepare for entering next modelling period")
         summary_df.loc[current_date, "End cash"] = float(bank_account[current_date].iloc[0])

@@ -1,16 +1,20 @@
 import json
 import re
 import shutil
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
 import pytest
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import osem.main
 import osem.ReportClass
 from osem.AllocationClasses import AllocationBand, AllocationBands, AssetClass
+from osem.BondClasses import CorpBond, GovBond
+from osem.MainLoop import BondTables, add_new_bonds
+from osem.NewBondClasses import create_new_bonds
 from osem.ReportClass import build_report_data, create_report, reconcile_results, render_report
 from osem.SectorClass import Sector, sector_column
  
@@ -691,3 +695,61 @@ def test_main_rejects_new_bonds_in_a_sector_without_a_starting_bond(tmp_path: Pa
 
     with pytest.raises(ValueError, match="holds no Retail corporate bond"):
         osem.main.main()
+
+
+@pytest.mark.parametrize("mode", ["cashflow", "unit_linked"])
+def test_main_buys_new_bonds_to_meet_the_bands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    _set_up_run(tmp_path, monkeypatch, mode)
+    # Without the bond that matures in 2042, no corporate bond is left on the last date, in 2033
+    corporate_bonds = tmp_path / FIXTURE_INPUT / "Corporate_Bond_Portfolio.csv"
+    rows = corporate_bonds.read_text(encoding="utf-8-sig").splitlines()
+    corporate_bonds.write_text("\n".join(row for row in rows if not row.startswith("FR001400DNF5,")), encoding="utf-8")
+    _write_bands(tmp_path, [
+        "Asset_Class,Corporate_Bond,0.20,0.40", "Asset_Class,Government_Bond,0.30,0.60", "Sector,Financials,0.00,0.12",
+    ])
+
+    # The new bond files of the fixture hold only a header, so the last minimum cannot be met
+    osem.main.main()
+
+    results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
+    assert results["Corporate bond market value"].iloc[-1] == 0
+    assert results["Allocation bands breached"].iloc[1:].tolist() == [0.0] * 9 + [1.0]
+
+    # The same run with new bonds, which are repaid after 3 years
+    sectors = ("Consumer Goods", "Financials", "Health Care", "Telecommunications")
+    _write_new_bonds(
+        tmp_path, [f"Corporate_Bond,{sector},3,1" for sector in sectors], ["Government_Bond,Generic,3,2"]
+    )
+    projection_years: dict[str, int] = {}
+    tables: list[BondTables] = []
+
+    def keep_projection_year(**arguments: Any) -> list[CorpBond | GovBond]:
+        projection_years[str(arguments["issue_date"])] = arguments["proj_period"]
+        return create_new_bonds(**arguments)
+
+    def keep_bond_tables(**arguments: Any) -> tuple[BondTables, pd.DataFrame]:
+        bond_tables, bank_account = add_new_bonds(**arguments)
+        tables.append(bond_tables)
+        return bond_tables, bank_account
+
+    monkeypatch.setattr(osem.main, "create_new_bonds", keep_projection_year)
+    monkeypatch.setattr(osem.main, "add_new_bonds", keep_bond_tables)
+    osem.main.main()
+
+    results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
+    assert (results["Allocation bands breached"].iloc[1:] == 0).all()
+    data = _report_data((tmp_path / "Output" / "Report.html").read_text(encoding="utf-8"))
+    assert all(band["breach_years"] == [] for band in data["bands"])
+    assert all(check["passed"] for check in data["checks"])
+    # The bonds issued on a date are priced on the projected curve of that date: year 1 on the first one, and so on
+    assert projection_years == {a_date: year for year, a_date in enumerate(results.index) if year > 0}
+    # Every new bond has units from the year it was bought until the year it was repaid, and no longer
+    units = tables[-1].units
+    new_ids = [asset_id for asset_id in cast(list[str], units.index.tolist()) if asset_id.startswith("NEW-")]
+    for asset_id in new_ids:
+        issue_year = int(asset_id[-4:])
+        held_years = [a_date.year for a_date in cast(list[date], units.columns.tolist()) if units[a_date].loc[asset_id] > 0]
+        assert held_years == [year for year in range(issue_year, issue_year + 3) if year <= 2033]
+    assert {asset_id[:-5] for asset_id in new_ids} == {
+        "NEW-Government_Bond-Generic", *(f"NEW-Corporate_Bond-{sector.replace(' ', '_')}" for sector in sectors)
+    }

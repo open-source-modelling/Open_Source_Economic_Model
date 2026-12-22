@@ -8,7 +8,8 @@ import random
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Sequence, cast
 from dateutil.relativedelta import relativedelta
-from osem.AllocationClasses import AllocationBand, AllocationBands, AllocationGroup, AssetClass
+from osem.AllocationClasses import AllocationBand, AllocationBands, AllocationCell, AllocationGroup, AssetClass
+from osem.BondClasses import BondPortfolio, FixedCouponBond, bonds_by_asset_id
 from osem.SectorClass import Sector
 from osem.SocietyClass import Society
 from osem.LiabilityClasses import Liability
@@ -595,6 +596,10 @@ MAX_BAND_ITERATIONS = 20000
 BAND_CONVERGENCE = 1e-13
 """nearest_banded_values stops once no value moved by more than this share of the total in a round."""
 
+MIN_PURCHASE_SHARE = 5e-11
+"""A purchase of new bonds below this share of the portfolio is left out as rounding noise: one cent
+on 200 million. Leaving one out in every sector still keeps every weight within BAND_TOLERANCE."""
+
 
 @dataclass(frozen=True)
 class BandRebalance:
@@ -606,16 +611,22 @@ class BandRebalance:
     units : List[pd.DataFrame]
         The updated units table of each asset class, in the order given.
     bank_account : pd.DataFrame
-        The bank account, changed only by float rounding (the rebalancing is cash-neutral).
+        The bank account. The rebalancing is cash-neutral, so it changed only by float rounding
+        and by the money for the purchases, which waits there until add_new_bonds spends it.
     sales : float
         Market value sold to bring the weights back inside their bands; the same amount was
         bought, apart from float rounding. 0.0 if no band was breached.
+    purchases : Dict[AllocationCell, float]
+        The amounts still to be spent on newly issued bonds, by asset class and sector. Empty if
+        no band was breached or no bonds can be issued.
     breaches : List[AllocationBand]
-        The bands still breached after rebalancing, which it could not reach on this date.
+        The bands still breached after rebalancing, which it could not reach on this date. The
+        purchases count as made.
     """
     units: List[pd.DataFrame]
     bank_account: pd.DataFrame
     sales: float
+    purchases: Dict[AllocationCell, float]
     breaches: List[AllocationBand]
 
 
@@ -657,7 +668,8 @@ def _project_on_partition(
     values : npt.NDArray[np.float64]
         Value of each cell to start from.
     sizes : npt.NDArray[np.float64]
-        Market value of each cell before rebalancing, all above 0.
+        Size of each cell that changes are measured against, all above 0: the trading weights of
+        nearest_banded_values.
     partition : BandedPartition
         The groups of the cells and their bands.
     total : float
@@ -692,12 +704,15 @@ def _project_on_partition(
 
 
 def nearest_banded_values(
-    sizes: npt.NDArray[np.float64], partitions: Sequence[BandedPartition]
+    sizes: npt.NDArray[np.float64],
+    partitions: Sequence[BandedPartition],
+    trading_weights: Optional[npt.NDArray[np.float64]] = None,
 ) -> npt.NDArray[np.float64]:
     """
     Find the new market value of each cell that puts every group of every partition inside its
     band, keeps the total, holds no negative value and trades as little as possible. Trading is
-    measured as the sum over the cells of (change)^2 / (market value before), so:
+    measured as the sum over the cells of (change)^2 / (trading weight), where the trading weight
+    of a cell is its market value before, unless trading_weights are given. So:
 
     - a group that breaches its band is traded back to the band edge, not beyond;
     - when one band alone is breached, every other group is scaled by the same percentage to
@@ -717,22 +732,27 @@ def nearest_banded_values(
     Parameters
     ----------
     sizes : npt.NDArray[np.float64]
-        Market value of each cell before rebalancing, all above 0.
+        Market value of each cell before rebalancing. All above 0, unless trading_weights are given.
     partitions : Sequence[BandedPartition]
         The ways the cells are grouped, each with the bands of its groups.
+    trading_weights : npt.NDArray[np.float64], optional
+        The trading weight of each cell, all above 0. The default is sizes. An empty cell has a
+        size of 0, so it can only be bought if it is given a weight here.
 
     Returns
     -------
     npt.NDArray[np.float64]
         The new market value of each cell, adding up to the same total.
     """
+    if trading_weights is None:
+        trading_weights = sizes
     total = float(np.sum(sizes))
     values: npt.NDArray[np.float64] = np.array(sizes, dtype=np.float64)
     corrections: List[npt.NDArray[np.float64]] = [np.zeros_like(sizes) for _ in range(len(partitions) + 1)]
     for _ in range(MAX_BAND_ITERATIONS):
         previous = values
         for k, partition in enumerate(partitions):
-            projected = _project_on_partition(values + corrections[k], sizes, partition, total)
+            projected = _project_on_partition(values + corrections[k], trading_weights, partition, total)
             corrections[k] = values + corrections[k] - projected
             values = projected
         projected = np.maximum(values + corrections[-1], 0.0, dtype=np.float64)
@@ -752,6 +772,7 @@ def rebalance_to_bands(
     position_asset_classes: Dict[str, AssetClass],
     asset_sectors: Dict[str, Sector],
     bands: AllocationBands,
+    issuable_shares: Optional[Dict[AllocationCell, float]] = None,
 ) -> BandRebalance:
     """
     Bring the weight of every asset class and every sector that has a band back inside it, by
@@ -763,10 +784,17 @@ def rebalance_to_bands(
     cell, and every position in a cell is scaled by the same percentage. Nothing is traded when
     every weight is already inside its band.
 
-    The rebalancing is cash-neutral: what is sold pays for what is bought, and the bank account
-    takes only the float rounding, as in trade(). A group with no position left cannot be
-    bought, so a minimum on it stays breached; it and any other band that cannot be met are
-    returned in breaches.
+    In a cell of issuable_shares, newly issued bonds can be bought. When such a cell has to grow,
+    the bonds already held keep their units, and the increase is returned in purchases, for the
+    caller to spend on a new bond. The cell can also grow from nothing, once its last bond has
+    matured. When trades are shared out, it then counts for its share of the minimum of its asset
+    class: with a minimum of 10% on corporate bonds and a share of 35%, for 3.5% of the portfolio.
+    A cell that still holds more than that counts for its value, like every other cell.
+
+    The rebalancing is cash-neutral: what is sold pays for what is bought. The bank account takes
+    only the float rounding, as in trade(), and holds the money for the purchases until they are
+    made. Any other group with no position left cannot be bought, so a minimum on it stays
+    breached; it and any other band that cannot be met are returned in breaches.
 
     Parameters
     ----------
@@ -783,19 +811,22 @@ def rebalance_to_bands(
         The Sector of every position, keyed by asset_id.
     bands : AllocationBands
         The bands to meet. With no bands, nothing is traded.
+    issuable_shares : Dict[AllocationCell, float], optional
+        The cells in which newly issued bonds can be bought, each with its share of its asset
+        class, such as NewBondAssumptions.issuable_shares(). By default there are none.
 
     Returns
     -------
     BandRebalance
-        The units tables in the order given, the bank account, the market value sold and the
-        bands still breached.
+        The units tables in the order given, the bank account, the market value sold, the
+        amounts to spend on newly issued bonds and the bands still breached.
 
     Raises
     ------
     ValueError
         If a row of a units table has an asset_id with no asset class or no sector.
     """
-    unchanged = BandRebalance([asset_class.units for asset_class in asset_classes], bank_account, 0.0, [])
+    unchanged = BandRebalance([asset_class.units for asset_class in asset_classes], bank_account, 0.0, {}, [])
     if bands.is_empty():
         return unchanged
     breaches = allocation_band_breaches(asset_classes, position_asset_classes, asset_sectors, bands, current_date)
@@ -803,16 +834,24 @@ def rebalance_to_bands(
         return unchanged
 
     # The market value of each cell, in the order the cells are first met
-    cell_values: Dict[tuple[AssetClass, Sector], float] = {}
+    cell_values: Dict[AllocationCell, float] = {}
     for asset_class in asset_classes:
         position_value = asset_class.units[current_date] * asset_class.price[current_date]
         for asset_id in cast(List[str], asset_class.units.index.tolist()):
             cell = (position_asset_classes[asset_id], asset_sectors[asset_id])
             cell_values[cell] = cell_values.get(cell, 0.0) + float(position_value.loc[asset_id])
-    # A cell worth nothing has nothing to scale, so it stays at 0 and is left out
-    cells = [cell for cell, value in cell_values.items() if value > 0]
-    sizes = np.array([cell_values[cell] for cell in cells], dtype=np.float64)
     total_market_value = portfolio_market_value(asset_classes, current_date)
+
+    # What each cell counts for when trades are shared out: its value, but where new bonds can be
+    # bought, at least its share of the minimum of its asset class
+    issuable_shares = issuable_shares or {}
+    trading_weights = dict(cell_values)
+    for cell, share in issuable_shares.items():
+        class_minimum = bands.band_of(cell[0]).min_weight * total_market_value
+        trading_weights[cell] = max(cell_values.setdefault(cell, 0.0), share * class_minimum)
+    # A cell that counts for nothing has nothing to scale or to buy, so it stays at 0 and is left out
+    cells = [cell for cell, weight in trading_weights.items() if weight > 0]
+    sizes = np.array([cell_values[cell] for cell in cells], dtype=np.float64)
 
     partitions: List[BandedPartition] = []
     for position, partition_bands in (
@@ -835,8 +874,18 @@ def rebalance_to_bands(
             )
         )
 
-    new_values = nearest_banded_values(sizes, partitions)
-    factors = {cell: float(new_value / size) for cell, new_value, size in zip(cells, new_values, sizes)}
+    new_values = nearest_banded_values(
+        sizes, partitions, np.array([trading_weights[cell] for cell in cells], dtype=np.float64)
+    )
+    factors: Dict[AllocationCell, float] = {}
+    purchases: Dict[AllocationCell, float] = {}
+    for cell, new_value, size in zip(cells, new_values, sizes):
+        if cell in issuable_shares and new_value >= size:
+            # The bonds already held keep their units: the increase is for a newly issued one
+            if new_value - size > MIN_PURCHASE_SHARE * total_market_value:
+                purchases[cell] = float(new_value - size)
+        else:
+            factors[cell] = float(new_value / size)
     sales = math.fsum(float(size - new_value) for new_value, size in zip(new_values, sizes) if new_value < size)
 
     for asset_class in asset_classes:
@@ -849,11 +898,16 @@ def rebalance_to_bands(
             dtype=np.float64,
         )
         asset_class.units[current_date] = asset_class.units[current_date] * cell_factors
-    # Cash-neutral: the bank account only takes the float rounding of the scaling
+    # Cash-neutral: the bank account only takes the float rounding of the scaling, and the money
+    # for the purchases until the new bonds are paid for
     bank_account[current_date] += total_market_value - portfolio_market_value(asset_classes, current_date)
 
-    breaches = allocation_band_breaches(asset_classes, position_asset_classes, asset_sectors, bands, current_date)
-    return BandRebalance([asset_class.units for asset_class in asset_classes], bank_account, sales, breaches)
+    breaches = allocation_band_breaches(
+        asset_classes, position_asset_classes, asset_sectors, bands, current_date, purchases
+    )
+    return BandRebalance(
+        [asset_class.units for asset_class in asset_classes], bank_account, sales, purchases, breaches
+    )
 
 
 def asset_class_market_values(
@@ -902,6 +956,7 @@ def allocation_band_breaches(
     asset_sectors: Dict[str, Sector],
     bands: AllocationBands,
     as_of: dt.date,
+    purchases: Optional[Dict[AllocationCell, float]] = None,
 ) -> List[AllocationBand]:
     """
     List the bands whose group has a weight outside the band at a given date. The weights are
@@ -919,6 +974,9 @@ def allocation_band_breaches(
         The bands to check.
     as_of : dt.date
         Valuation date (column name in the price and units DataFrames).
+    purchases : Dict[AllocationCell, float], optional
+        Amounts by asset class and sector that are still to be spent on newly issued bonds. The
+        weights are those after the purchases.
 
     Returns
     -------
@@ -927,7 +985,8 @@ def allocation_band_breaches(
     """
     if bands.is_empty():
         return []
-    total = portfolio_market_value(asset_classes, as_of)
+    purchases = purchases or {}
+    total = portfolio_market_value(asset_classes, as_of) + sum(purchases.values())
     if not total > 0:
         return []
     weights: Dict[AllocationGroup, float] = {}
@@ -935,7 +994,121 @@ def allocation_band_breaches(
         weights[group] = value / total
     for group, value in sector_market_values(asset_classes, asset_sectors, as_of).items():
         weights[group] = value / total
+    for cell, amount in purchases.items():
+        for group in cell:
+            weights[group] += amount / total
     return [band for band in bands.bands() if not band.contains(weights[band.group], BAND_TOLERANCE)]
+
+
+@dataclass(frozen=True)
+class BondTables:
+    """
+    The five bond tables of the main loop. Every table has one row per asset_id, for the same
+    bonds in the same order. As in Holdings, the tables are the caller's own DataFrames.
+
+    Parameters
+    ----------
+    price : pd.DataFrame
+        Price of each bond, with one column per modelling date.
+    zspread : pd.DataFrame
+        Z-spread of each bond, in a single column.
+    units : pd.DataFrame
+        Units held of each bond, with one column per modelling date.
+    coupons : pd.DataFrame
+        Coupons per unit that are still to be paid, with one column per payment date.
+    notionals : pd.DataFrame
+        Notional repayments per unit that are still to be paid, with one column per payment date.
+    """
+    price: pd.DataFrame
+    zspread: pd.DataFrame
+    units: pd.DataFrame
+    coupons: pd.DataFrame
+    notionals: pd.DataFrame
+
+
+def _add_rows(table: pd.DataFrame, new_rows: pd.DataFrame) -> pd.DataFrame:
+    """
+    Add rows below a table that has dates as columns. The result has the dates of both, in order.
+    Where the table or the new rows did not have a date, such as a modelling date before the new
+    bonds were issued, their rows hold 0 on it.
+
+    Parameters
+    ----------
+    table : pd.DataFrame
+        The table to add to.
+    new_rows : pd.DataFrame
+        The rows to add, with dates as columns too.
+
+    Returns
+    -------
+    pd.DataFrame
+        A new table with the rows of the table first and the new rows below them.
+    """
+    old_dates = cast(List[dt.date], table.columns.tolist())
+    new_dates = cast(List[dt.date], new_rows.columns.tolist())
+    columns: Dict[dt.date, List[float]] = {}
+    for a_date in sorted({*old_dates, *new_dates}):
+        old_values = table[a_date].tolist() if a_date in old_dates else [0.0] * len(table)
+        new_values = new_rows[a_date].tolist() if a_date in new_dates else [0.0] * len(new_rows)
+        columns[a_date] = old_values + new_values
+    return pd.DataFrame(columns, index=[*table.index, *new_rows.index])
+
+
+def add_new_bonds(
+    current_date: dt.date, bank_account: pd.DataFrame, bond_tables: BondTables, new_bonds: Sequence[FixedCouponBond]
+) -> tuple[BondTables, pd.DataFrame]:
+    """
+    Add bonds that are issued and bought at the current date to the bond tables, and pay for them
+    from the bank account. From then on they are like any other bond: they pay coupons, are
+    repriced, traded and repaid.
+
+    Parameters
+    ----------
+    current_date : date
+        The modelling date, which is the issue date of the new bonds.
+    bank_account : DataFrame
+        Cash balance at each modelling date (single row).
+    bond_tables : BondTables
+        The tables of the bonds in the portfolio.
+    new_bonds : Sequence[FixedCouponBond]
+        The new positions, each with its units and with its price at current_date as market_price,
+        such as the output of create_new_bonds.
+
+    Returns
+    -------
+    tuple[BondTables, pd.DataFrame]
+        New tables with one more row for each new bond, and the updated bank_account DataFrame.
+        Without new bonds, both are returned as they are.
+
+    Raises
+    ------
+    ValueError
+        If the asset id of a new bond is already in the tables, or is used by two new bonds.
+    """
+    if not new_bonds:
+        return bond_tables, bank_account
+    new_ptf = BondPortfolio(bonds_by_asset_id(new_bonds))
+    used_ids = [asset_id for asset_id in new_ptf.bonds if asset_id in bond_tables.units.index]
+    if used_ids:
+        raise ValueError(f"New bonds have an asset id that is already in use: {', '.join(used_ids)}")
+
+    price, zspread, units = new_ptf.init_bond_portfolio_to_dataframe(modelling_date=current_date)
+    zspread.columns = bond_tables.zspread.columns
+    # From the day after issue: generate_coupon_dates counts the issue date as a coupon date
+    cpn_flows = new_ptf.create_coupon_flows(modelling_date=current_date + dt.timedelta(days=1))
+    not_flows = new_ptf.create_maturity_flows()
+    coupons = create_cashflow_dataframe(cpn_flows, new_ptf.unique_dates_profile(cpn_flows))
+    notionals = create_cashflow_dataframe(not_flows, new_ptf.unique_dates_profile(not_flows))
+
+    bond_tables = BondTables(
+        price=_add_rows(bond_tables.price, price),
+        zspread=_add_rows(bond_tables.zspread, zspread),
+        units=_add_rows(bond_tables.units, units),
+        coupons=_add_rows(bond_tables.coupons, coupons),
+        notionals=_add_rows(bond_tables.notionals, notionals),
+    )
+    bank_account[current_date] -= holdings_market_value(price, units, current_date)
+    return bond_tables, bank_account
 
 
 def capitalize_policies(

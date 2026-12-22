@@ -1,7 +1,7 @@
 import math
 from dataclasses import dataclass
 from enum import Enum
-from typing import Dict, Iterable, List, Union, cast
+from typing import Dict, Iterable, List, Tuple, Union, cast
 
 import pandas as pd
 
@@ -41,6 +41,9 @@ class AssetClass(str, Enum):
 
 # A band is set on one asset class or on one sector
 AllocationGroup = Union[AssetClass, Sector]
+
+# Every position is in one asset class and one sector, such as the corporate bonds in Financials
+AllocationCell = Tuple[AssetClass, Sector]
 
 
 @dataclass(frozen=True)
@@ -113,8 +116,8 @@ class AllocationBands:
       (only a government bond can be in Government), so their two bands must overlap.
 
     Bands that can be met in general may still be out of reach on a date, such as a minimum on
-    corporate bonds after every corporate bond has matured. The rebalancing then gets as close
-    as it can, and the report flags the breach.
+    corporate bonds after every corporate bond has matured, when no newly issued ones can be
+    bought. The rebalancing then gets as close as it can, and the report flags the breach.
 
     Parameters
     ----------
