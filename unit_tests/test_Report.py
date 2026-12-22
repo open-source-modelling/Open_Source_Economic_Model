@@ -39,6 +39,8 @@ def _common_columns() -> dict[str, list[float]]:
         "UL policies in force": [0.0, 0.0, 0.0],
         "Band rebalancing sales": [NO_VALUE, 0.0, 0.0],
         "Allocation bands breached": [0.0, 0.0, 0.0],
+        "New corporate bond purchases": [NO_VALUE, 0.0, 0.0],
+        "New government bond purchases": [NO_VALUE, 0.0, 0.0],
     }
 
 
@@ -219,10 +221,10 @@ def test_report_draws_only_the_largest_policies(unit_linked_results:pd.DataFrame
 
 def test_reconciliation_passes_on_consistent_results(cashflow_results:pd.DataFrame, unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame)-> None:
     checks = reconcile_results(cashflow_results, pd.DataFrame(), NO_BANDS)
-    assert len(checks) == 7
+    assert len(checks) == 8
     assert all(check["passed"] for check in checks)
     checks = reconcile_results(unit_linked_results, policy_history, NO_BANDS)
-    assert len(checks) == 10
+    assert len(checks) == 11
     assert all(check["passed"] for check in checks)
 
 
@@ -398,17 +400,25 @@ def test_main_writes_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod
     assert len(data["years"]) == 11
     assert all(check["passed"] for check in data["checks"])
     assert (tmp_path / "Output" / "UL_Policy_History.csv").exists() == (mode == "unit_linked")
+    # Written on every run, here with only its header as no bonds are bought without bands
+    new_bonds = pd.read_csv(tmp_path / "Output" / "New_Bonds.csv")
+    assert new_bonds.empty and new_bonds.columns[0] == "Asset_ID"
     results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
     assert results["Equity market value"].notna().all()
     assert results["Bond market value"].notna().all()
     assert results["Index market value"].notna().all()
-    # The sector columns come after Index market value, in reporting order, and the band columns last
+    # The sector columns come after Index market value, in reporting order, then the band columns and
+    # the purchases of new bonds
     sector_columns = [sector_column(sector) for sector in Sector]
     columns: list[str] = results.columns.tolist()
-    assert columns[-len(sector_columns) - 3:] == [
-        "Index market value", *sector_columns, "Band rebalancing sales", "Allocation bands breached"
+    assert columns[-len(sector_columns) - 5:] == [
+        "Index market value", *sector_columns, "Band rebalancing sales", "Allocation bands breached",
+        "New corporate bond purchases", "New government bond purchases",
     ]
     assert all(results[column].notna().all() for column in sector_columns)
+    for column in ("New corporate bond purchases", "New government bond purchases"):
+        assert pd.isna(results[column].iloc[0])
+        assert (results[column].iloc[1:] == 0).all()
     assert data["sectors"]
 
 
@@ -531,9 +541,13 @@ def test_main_stops_when_the_assets_run_out(tmp_path: Path, monkeypatch: pytest.
         "1005,18/09/1975,1,0,4500,1900000,0\n",
         encoding="utf-8",
     )
+    new_bonds = tmp_path / "Output" / "New_Bonds.csv"
+    new_bonds.write_text("left over from an earlier run", encoding="utf-8")
 
     with pytest.raises(RuntimeError, match="The assets ran out on"):
         osem.main.main()
+
+    assert new_bonds.read_text(encoding="utf-8").startswith("Asset_ID,")
 
     # The periods up to the shortfall are kept for inspection
     results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
@@ -592,6 +606,49 @@ def test_create_report_reads_the_saved_bands(tmp_path: Path, cashflow_results: p
 
     assert [band["name"] for band in data["bands"]] == ["Equity", "Technology"]
     assert all(check["passed"] for check in data["checks"])
+
+
+def test_report_adds_up_the_purchases_of_new_bonds(cashflow_results: pd.DataFrame) -> None:
+    cashflow_results["Band rebalancing sales"] = [NO_VALUE, 90.0, 40.0]
+    cashflow_results["New corporate bond purchases"] = [NO_VALUE, 30.0, 25.5]
+    cashflow_results["New government bond purchases"] = [NO_VALUE, 60.0, 0.0]
+
+    data = build_report_data(cashflow_results, pd.DataFrame(), NO_BANDS)
+
+    assert data["new_bonds"] == [{"type": "corporate", "amount": 55.5}, {"type": "government", "amount": 60.0}]
+    assert all(check["passed"] for check in data["checks"])
+
+
+def test_report_leaves_out_new_bonds_that_were_not_bought(cashflow_results: pd.DataFrame) -> None:
+    assert build_report_data(cashflow_results, pd.DataFrame(), NO_BANDS)["new_bonds"] == []
+    cashflow_results["Band rebalancing sales"] = [NO_VALUE, 90.0, 0.0]
+    cashflow_results["New government bond purchases"] = [NO_VALUE, 60.0, 0.0]
+    assert build_report_data(cashflow_results, pd.DataFrame(), NO_BANDS)["new_bonds"] == [
+        {"type": "government", "amount": 60.0}
+    ]
+
+
+@pytest.mark.parametrize("corporate, government", [(50.1, 40.0), (50.0, 40.1), (NO_VALUE, 0.0)])
+def test_reconciliation_catches_new_bonds_that_were_not_paid_for(
+    cashflow_results: pd.DataFrame, corporate: float, government: float
+) -> None:
+    # As if more was bought than the 90 sold to pay for it, or an amount could not be calculated
+    cashflow_results["Band rebalancing sales"] = [NO_VALUE, 90.0, 0.0]
+    cashflow_results["New corporate bond purchases"] = [NO_VALUE, corporate, 0.0]
+    cashflow_results["New government bond purchases"] = [NO_VALUE, government, 0.0]
+
+    checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame(), NO_BANDS))
+
+    assert not checks["New bonds are paid for by rebalancing sales"]["passed"]
+
+
+def test_reconciliation_allows_new_bonds_the_rounding_of_a_large_portfolio(cashflow_results: pd.DataFrame) -> None:
+    # On a portfolio of 1 billion, a difference of 0.0001 is rounding, however small the sales are
+    large_results = cast(pd.DataFrame, cashflow_results * 1e6)
+    large_results["Band rebalancing sales"] = [NO_VALUE, 1000.0, 0.0]
+    large_results["New corporate bond purchases"] = [NO_VALUE, 1000.0001, 0.0]
+
+    assert all(check["passed"] for check in reconcile_results(large_results, pd.DataFrame(), NO_BANDS))
 
 
 def test_report_without_bands_has_no_band_rows(cashflow_results: pd.DataFrame) -> None:
@@ -714,6 +771,8 @@ def test_main_buys_new_bonds_to_meet_the_bands(tmp_path: Path, monkeypatch: pyte
     results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
     assert results["Corporate bond market value"].iloc[-1] == 0
     assert results["Allocation bands breached"].iloc[1:].tolist() == [0.0] * 9 + [1.0]
+    assert pd.read_csv(tmp_path / "Output" / "New_Bonds.csv").empty
+    assert _report_data((tmp_path / "Output" / "Report.html").read_text(encoding="utf-8"))["new_bonds"] == []
 
     # The same run with new bonds, which are repaid after 3 years
     sectors = ("Consumer Goods", "Financials", "Health Care", "Telecommunications")
@@ -741,11 +800,24 @@ def test_main_buys_new_bonds_to_meet_the_bands(tmp_path: Path, monkeypatch: pyte
     data = _report_data((tmp_path / "Output" / "Report.html").read_text(encoding="utf-8"))
     assert all(band["breach_years"] == [] for band in data["bands"])
     assert all(check["passed"] for check in data["checks"])
+    # The report shows the total of each type of bond
+    corporate, government = results["New corporate bond purchases"], results["New government bond purchases"]
+    assert data["new_bonds"] == [
+        {"type": "corporate", "amount": pytest.approx(corporate.sum(), abs=0.005)},
+        {"type": "government", "amount": pytest.approx(government.sum(), abs=0.005)},
+    ]
+    # The bonds in New_Bonds.csv add up to these purchases, for every date and type of bond
+    new_bonds = pd.read_csv(tmp_path / "Output" / "New_Bonds.csv")
+    for asset_type, purchases in (("Corporate_Bond", corporate), ("Government_Bond", government)):
+        for a_date, amount in purchases.iloc[1:].items():
+            bought = (new_bonds["Asset_Type"] == asset_type) & (new_bonds["Issue_Date"] == a_date)
+            assert new_bonds["Amount"][bought].sum() == pytest.approx(amount, rel=1e-12)
     # The bonds issued on a date are priced on the projected curve of that date: year 1 on the first one, and so on
     assert projection_years == {a_date: year for year, a_date in enumerate(results.index) if year > 0}
     # Every new bond has units from the year it was bought until the year it was repaid, and no longer
     units = tables[-1].units
     new_ids = [asset_id for asset_id in cast(list[str], units.index.tolist()) if asset_id.startswith("NEW-")]
+    assert new_bonds["Asset_ID"].tolist() == new_ids
     for asset_id in new_ids:
         issue_year = int(asset_id[-4:])
         held_years = [a_date.year for a_date in cast(list[date], units.columns.tolist()) if units[a_date].loc[asset_id] > 0]

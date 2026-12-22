@@ -4,14 +4,14 @@ import logging
 import pandas as pd
 import numpy as np
 from datetime import date
-from typing import Dict, List, Optional, cast
+from typing import Dict, List, Optional, Union, cast
 from osem.CurvesClass import Curves
 from osem.SocietyClass import Society
 from osem.BondClasses import BondPortfolio, CorpBond, FixedCouponBond, GovBond, bonds_by_asset_id
 from osem.ConfigurationClass import Configuration
 from osem.EquityClasses import EquitySharePortfolio
 from osem.IndexClasses import TotalReturnIndexPortfolio, indices_by_asset_id
-from osem.NewBondClasses import create_new_bonds, derive_new_bond_assumptions
+from osem.NewBondClasses import create_new_bonds, derive_new_bond_assumptions, new_bonds_to_frame
 from osem.AllocationClasses import AssetClass
 from osem.SectorClass import Sector, sector_column
 from osem.UnitLinkedClasses import UnitLinkedPortfolio, UnitLinkedFund, UnitLinkedPolicy
@@ -120,7 +120,8 @@ def main() -> None:
        new bond files have their terms, it buys newly issued bonds
 
     Results are written to Results.csv in the output folder set in ALM.ini, along with
-    UL_Policy_History.csv in unit_linked mode and the Report.html run report.
+    New_Bonds.csv (the newly issued bonds that were bought), UL_Policy_History.csv in unit_linked
+    mode and the Report.html run report.
 
     Parameters
     ----------
@@ -384,6 +385,8 @@ def main() -> None:
             )
         )
     ]
+    ini_out["New corporate bond purchases"] = [None]
+    ini_out["New government bond purchases"] = [None]
     
     summary_df = pd.DataFrame(data = ini_out, index=[settings.modelling_date]) 
 
@@ -420,6 +423,8 @@ def main() -> None:
         logger.info(f"New {sector} corporate bonds: spread {spread:.6f}, share {share:.4f}")
     if new_bond_assumptions.government_spread is not None:
         logger.info(f"New government bonds: spread {new_bond_assumptions.government_spread:.6f}")
+    # Every new bond as it was bought, for New_Bonds.csv
+    issued_bonds: List[Union[CorpBond, GovBond]] = []
 
     # --------- START MAIN LOOP THAT MOVES FORWARD IN TIME --------
     logger.info("Start main loop")
@@ -629,6 +634,7 @@ def main() -> None:
         not_df = bond_tables.notionals
         unique_cpn_dates = cast(List[date], cpn_df.columns.tolist())
         unique_not_dates = cast(List[date], not_df.columns.tolist())
+        issued_bonds += new_bonds
         # Every lookup by asset id that was made before the loop needs the new bonds too
         for new_bond in new_bonds:
             bd_ptf.add(new_bond)
@@ -662,6 +668,8 @@ def main() -> None:
             summary_df.loc[current_date, sector_column(sector)] = market_value
         summary_df.loc[current_date, "Band rebalancing sales"] = band_rebalance.sales
         summary_df.loc[current_date, "Allocation bands breached"] = len(band_rebalance.breaches)
+        summary_df.loc[current_date, "New corporate bond purchases"] = band_rebalance.purchases_of(AssetClass.CORPORATE_BOND)
+        summary_df.loc[current_date, "New government bond purchases"] = band_rebalance.purchases_of(AssetClass.GOVERNMENT_BOND)
 
         previous_date = current_date
         prev_mkt_value = portfolio_market_value(
@@ -673,6 +681,7 @@ def main() -> None:
         if assets_exhausted(market_value=prev_mkt_value, cash=end_cash):
             # Keep the periods run so far, so the path to the shortfall can be traced
             summary_df.to_csv(os.path.join(conf.output_path, "Results.csv"))
+            new_bonds_to_frame(issued_bonds).to_csv(os.path.join(conf.output_path, "New_Bonds.csv"), index=False)
             logger.error(f"The assets ran out on {current_date}; Results.csv holds the periods up to then")
             raise RuntimeError(
                 f"The assets ran out on {current_date}: every position was sold to pay this period's "
@@ -685,6 +694,8 @@ def main() -> None:
 
     logger.info("Main loop finished, saving results")
     summary_df.to_csv(os.path.join(conf.output_path, "Results.csv"))
+    # Saved on every run, so that the list of an earlier run is never left in the folder
+    new_bonds_to_frame(issued_bonds).to_csv(os.path.join(conf.output_path, "New_Bonds.csv"), index=False)
     # The bands the run used, for the report's breach check
     bands.to_frame().to_csv(os.path.join(conf.output_path, "Allocation_Bands.csv"), index=False)
     if use_unit_linked:

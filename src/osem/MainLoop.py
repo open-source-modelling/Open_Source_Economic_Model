@@ -629,6 +629,22 @@ class BandRebalance:
     purchases: Dict[AllocationCell, float]
     breaches: List[AllocationBand]
 
+    def purchases_of(self, asset_class: AssetClass) -> float:
+        """
+        Add up the purchases of newly issued bonds of one asset class over its sectors.
+
+        Parameters
+        ----------
+        asset_class : AssetClass
+            The asset class. Ex. asset_class = AssetClass.CORPORATE_BOND
+
+        Returns
+        -------
+        float
+            The amount to spend on new bonds of the asset class; 0.0 if none are bought.
+        """
+        return math.fsum(amount for (cell_class, _), amount in self.purchases.items() if cell_class is asset_class)
+
 
 @dataclass(frozen=True)
 class BandedPartition:

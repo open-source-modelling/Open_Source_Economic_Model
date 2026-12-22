@@ -7,6 +7,7 @@ import pytest
 
 from osem.AllocationClasses import AllocationBand, AllocationBands, AllocationCell, AssetClass
 from osem.MainLoop import (
+    BandRebalance,
     BandedPartition,
     Holdings,
     allocation_band_breaches,
@@ -382,3 +383,12 @@ def test_new_bonds_do_not_help_an_empty_group_of_another_asset_class(
 
     assert result.breaches == [index_band]
     assert sum(result.purchases.values()) == pytest.approx(100.0)
+
+
+def test_purchases_of_adds_up_the_sectors_of_one_asset_class() -> None:
+    purchases = {CORPORATE_FINANCIALS: 3.0, GOVERNMENT_BONDS: 5.0, CORPORATE_ENERGY: 4.0}
+    result = BandRebalance([], _bank(), 12.0, purchases, [])
+
+    assert result.purchases_of(AssetClass.CORPORATE_BOND) == 7.0
+    assert result.purchases_of(AssetClass.GOVERNMENT_BOND) == 5.0
+    assert result.purchases_of(AssetClass.EQUITY) == 0.0

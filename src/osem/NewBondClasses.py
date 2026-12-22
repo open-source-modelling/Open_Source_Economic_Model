@@ -348,3 +348,48 @@ def create_new_bonds(
             raise ValueError(f"There are no terms or no spread to issue a new {asset_class} in {sector} with")
         bonds.append(create_new_bond(terms, spread, issue_date, amount, proj_period, curves))
     return bonds
+
+
+def new_bonds_to_frame(bonds: List[Union[CorpBond, GovBond]]) -> pd.DataFrame:
+    """
+    Arrange newly issued bonds as the rows of New_Bonds.csv, the list of the bonds a run bought.
+    The columns are named as in the bond input files. Units and Market_Price are those on the
+    issue date, before any later trade or repricing, and Amount is what was paid: units x price.
+
+    Parameters
+    ----------
+    bonds: List[Union[CorpBond, GovBond]]
+        The new positions as they were bought, from create_new_bonds
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per bond, in the order given, with the columns Asset_ID, Asset_Type, Sector,
+        Issue_Date, Maturity_Date, Coupon_Rate, Z_Spread, Frequency, Units, Market_Price and
+        Amount
+    """
+    return pd.DataFrame(
+        [
+            {
+                "Asset_ID": bond.asset_id,
+                "Asset_Type": (
+                    AssetClass.CORPORATE_BOND if isinstance(bond, CorpBond) else AssetClass.GOVERNMENT_BOND
+                ).value,
+                "Sector": bond.sector.value,
+                "Issue_Date": bond.issue_date,
+                "Maturity_Date": bond.maturity_date,
+                "Coupon_Rate": bond.coupon_rate,
+                "Z_Spread": bond.zspread,
+                "Frequency": int(bond.frequency),
+                "Units": bond.units,
+                "Market_Price": bond.market_price,
+                "Amount": bond.units * bond.market_price,
+            }
+            for bond in bonds
+        ],
+        # Listed so that the file keeps its header when no bonds were bought
+        columns=[
+            "Asset_ID", "Asset_Type", "Sector", "Issue_Date", "Maturity_Date", "Coupon_Rate", "Z_Spread",
+            "Frequency", "Units", "Market_Price", "Amount",
+        ],
+    )

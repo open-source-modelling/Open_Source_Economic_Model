@@ -32,6 +32,12 @@ ASSET_CLASS_COLUMNS: Dict[AssetClass, str] = {
     AssetClass.TOTAL_RETURN_INDEX: "Index market value",
 }
 
+# The Results.csv column that holds the amount spent on newly issued bonds, by the type of bond
+NEW_BOND_COLUMNS: Dict[str, str] = {
+    "corporate": "New corporate bond purchases",
+    "government": "New government bond purchases",
+}
+
 # Most policies the report draws a lane for. A portfolio can hold tens of thousands, and a lane
 # for each makes the page unreadable and its year slider unusably slow.
 POLICY_LANES = 50
@@ -384,6 +390,24 @@ def _allocation_bands(results: pd.DataFrame, bands: AllocationBands) -> List[Dic
     return described
 
 
+def _new_bond_purchases(results: pd.DataFrame) -> List[Dict[str, Any]]:
+    """
+    Add up what the run spent on newly issued bonds, separately for corporate and government bonds.
+
+    Parameters
+    ----------
+    results: pd.DataFrame
+        The contents of Results.csv
+
+    Returns
+    -------
+    List[Dict[str, Any]]
+        The type of bond and the amount spent on it, leaving out a type that was not bought
+    """
+    amounts = {bond_type: float(results[column].sum()) for bond_type, column in NEW_BOND_COLUMNS.items()}
+    return [{"type": bond_type, "amount": round(amount, 2)} for bond_type, amount in amounts.items() if amount > 0]
+
+
 def _check(name: str, errors: pd.Series, scale: pd.Series) -> Dict[str, Any]:
     """
     Turn the errors of one reconciliation into a result. A missing value fails the check, because
@@ -433,6 +457,7 @@ def reconcile_results(results: pd.DataFrame, history: pd.DataFrame, bands: Alloc
     closing = total.iloc[1:]
     government = results["Government bond market value"]
     corporate = results["Corporate bond market value"]
+    new_bonds = sum(results[column] for column in NEW_BOND_COLUMNS.values())
 
     flows = sum(flow.iloc[1:] for flow in _asset_flows(results, unit_linked).values())
     checks = [
@@ -472,6 +497,12 @@ def reconcile_results(results: pd.DataFrame, history: pd.DataFrame, bands: Alloc
             sum((_band_breached(results, band).astype(float) for band in bands.bands()), pd.Series(0.0, index=results.index))
             - results["Allocation bands breached"],
             pd.Series(1.0, index=results.index),
+        ),
+        # Purchases and sales agree up to the rounding of the portfolio's value, so that is the scale
+        _check(
+            "New bonds are paid for by rebalancing sales",
+            (new_bonds - results["Band rebalancing sales"]).clip(lower=0.0).iloc[1:],
+            results["End market value"].iloc[1:],
         ),
     ]
 
@@ -549,6 +580,7 @@ def build_report_data(results: pd.DataFrame, history: pd.DataFrame, bands: Alloc
         "sectors": _sector_weights(results),
         "bands": _allocation_bands(results, bands),
         "band_sales": _values(results["Band rebalancing sales"]),
+        "new_bonds": _new_bond_purchases(results),
     }
 
     if unit_linked:

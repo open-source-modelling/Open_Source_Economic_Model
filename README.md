@@ -69,11 +69,13 @@ This installs `osem` in editable mode (from `pyproject.toml`, `src`-layout) alon
 osem
 ```
 
-Results are written to `Output/Results.csv`, including the market value of each sector at every date, and unit-linked runs also write each policy's path to `Output/UL_Policy_History.csv`.
+Results are written to `Output/Results.csv`, including the market value of each sector at every date. The newly issued bonds that the model bought are listed in `Output/New_Bonds.csv`, and unit-linked runs also write each policy's path to `Output/UL_Policy_History.csv`.
 
 Strategic asset allocation bands go in `Input/Allocation_Bands.csv`: a minimum and maximum weight for any asset class (`Equity`, `Corporate_Bond`, `Government_Bond`, `Total_Return_Index`) or sector, as a share of the invested assets. Every year, after the cash is invested or raised, the model sells what is above its band and buys what is below it, back to the band edge, trading as little as it can. A file with only its header row sets no bands.
 
-Every run also creates `Output/Report.html`. Open it in a browser to see how the assets compare with what they must cover, what moved the balance in any year, how the investments are split across sectors at the start and the end of the run, whether every allocation band was kept, and in unit-linked runs the reserve movement and each policy's value. The report is a single file that works offline. It is rebuilt from the saved csv files, so you can recreate it without running the model again:
+Existing bonds mature, so the model can also buy newly issued ones to stay inside the bands. When a band is breached and more bonds are needed, it buys bonds issued on that date, with the average credit spread of the starting bonds of the same sector. `Input/New_Corporate_Bonds.csv` sets the term in years and the number of coupons a year for each sector, and `Input/New_Government_Bonds.csv` does so for government bonds. A sector without a row gets no new bonds, and a file with only its header row switches that type of bond off.
+
+Every run also creates `Output/Report.html`. Open it in a browser to see how the assets compare with what they must cover, what moved the balance in any year, how the investments are split across sectors at the start and the end of the run, whether every allocation band was kept, how much was spent on newly issued bonds, and in unit-linked runs the reserve movement and each policy's value. The report is a single file that works offline. It is rebuilt from the saved csv files, so you can recreate it without running the model again:
 
 ```bash
 python -c "from osem.ReportClass import create_report; create_report('Output')"

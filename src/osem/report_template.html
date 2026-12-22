@@ -129,6 +129,7 @@ th:first-child, td:first-child { text-align: left; }
 <p class="note">Each band's limits on the share of the investments, cash excluded, and its group's weight at the start and the end of the run, then its lowest and highest weight in the years after the start. Every year the model sells what is above its band and buys what is below it, back to the band edge. The start is not rebalanced, so it may lie outside a band. A year is listed as breached if the weight was still outside the band after rebalancing.</p>
 <div class="banner" id="band-banner" hidden></div>
 <p class="sub" id="band-sales"></p>
+<p class="sub" id="new-bonds" hidden></p>
 <div class="table-wrap"><table id="band-table"></table></div>
 </section>
 
@@ -390,10 +391,14 @@ if (D.bands.length) {
   if (breached.length) {
     el('band-banner').hidden = false;
     el('band-banner').textContent = 'Rebalancing could not keep every weight inside its band: ' +
-      breached.map(b => b.name + ' in ' + yearRanges(b.breach_years)).join('; ') + '. A group with no positions left cannot be bought.';
+      breached.map(b => b.name + ' in ' + yearRanges(b.breach_years)).join('; ') + '. A group with no positions left cannot be bought, except with newly issued bonds.';
   }
   const sales = D.band_sales.slice(1).reduce((total, v) => total + (v || 0), 0);
   el('band-sales').textContent = 'Rebalancing to the bands sold ' + fmt(sales) + ' over the run, and bought the same.';
+  if (D.new_bonds.length) {
+    el('new-bonds').hidden = false;
+    el('new-bonds').textContent = 'Of this, ' + D.new_bonds.map(b => fmt(b.amount) + ' went into newly issued ' + b.type + ' bonds').join(' and ') + '.';
+  }
 }
 if (D.sectors.length) el('sector-table').innerHTML = sectorTable();
 else el('sectors').hidden = true;

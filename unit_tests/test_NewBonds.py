@@ -1,5 +1,6 @@
 """Tests for newly issued bonds: the two input files, the par coupon rate, the assumptions taken
-from the starting portfolio, the bonds that are created, and how they are added to the bond tables."""
+from the starting portfolio, the bonds that are created, the list of them for New_Bonds.csv, and
+how they are added to the bond tables."""
 from datetime import date, timedelta
 from pathlib import Path
 from typing import cast
@@ -40,6 +41,7 @@ from osem.NewBondClasses import (
     create_new_bond,
     create_new_bonds,
     derive_new_bond_assumptions,
+    new_bonds_to_frame,
 )
 from osem.SectorClass import Sector
 
@@ -506,6 +508,36 @@ def test_create_new_bonds_needs_terms_for_every_purchase(cell: AllocationCell) -
             8,
             SlopedCurve(0.03),
         )
+
+
+def test_new_bonds_to_frame_lists_the_bonds_as_they_were_bought() -> None:
+    bonds = create_new_bonds(
+        {CORPORATE_FINANCIALS: 300.0, GOVERNMENT_BONDS: 200.0},
+        {Sector.FINANCIALS: FINANCIALS_TERMS}, GOVERNMENT_TERMS, ASSUMPTIONS, date(2031, 4, 29), 8, SlopedCurve(0.03),
+    )
+
+    corporate, government = bonds
+    expected = pd.DataFrame([
+        {
+            "Asset_ID": "NEW-Corporate_Bond-Financials-2031", "Asset_Type": "Corporate_Bond", "Sector": "Financials",
+            "Issue_Date": date(2031, 4, 29), "Maturity_Date": date(2041, 4, 29),
+            "Coupon_Rate": corporate.coupon_rate, "Z_Spread": 0.004, "Frequency": 1,
+            "Units": corporate.units, "Market_Price": corporate.market_price, "Amount": 300.0,
+        },
+        {
+            "Asset_ID": "NEW-Government_Bond-Generic-2031", "Asset_Type": "Government_Bond", "Sector": "Government",
+            "Issue_Date": date(2031, 4, 29), "Maturity_Date": date(2046, 4, 29),
+            "Coupon_Rate": government.coupon_rate, "Z_Spread": 0.001, "Frequency": 2,
+            "Units": government.units, "Market_Price": government.market_price, "Amount": 200.0,
+        },
+    ])
+    pd.testing.assert_frame_equal(new_bonds_to_frame(bonds), expected, rtol=1e-12)
+
+
+def test_new_bonds_to_frame_keeps_its_columns_without_bonds() -> None:
+    assert new_bonds_to_frame([]).to_csv(index=False).strip() == (
+        "Asset_ID,Asset_Type,Sector,Issue_Date,Maturity_Date,Coupon_Rate,Z_Spread,Frequency,Units,Market_Price,Amount"
+    )
 
 
 # -------- Adding the bond to the bond tables --------
