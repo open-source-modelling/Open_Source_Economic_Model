@@ -12,6 +12,8 @@ from osem.ImportData import (
     get_corporate_bonds,
     get_equity_share,
     get_government_bonds,
+    get_new_corporate_bonds,
+    get_new_government_bonds,
     get_total_return_indices,
     read_sector,
 )
@@ -36,7 +38,8 @@ INDEX_ROW = "XXIX00000011,{asset_type},C,Industrials,Illustrative euro manufactu
 INPUT_SECTION = (
     "[BASE]\nbase_folder = base\n"
     "[INPUT]\nfile_path = Input\ncorporate_bonds = Corporate_Bond_Portfolio.csv\n"
-    "government_bonds = Government_Bond_Portfolio.csv\nindices = Index_Portfolio.csv\nallocation_bands = Allocation_Bands.csv\ncash = Cash_Portfolio.csv\n"
+    "government_bonds = Government_Bond_Portfolio.csv\nindices = Index_Portfolio.csv\nallocation_bands = Allocation_Bands.csv\n"
+    "new_corporate_bonds = New_Corporate_Bonds.csv\nnew_government_bonds = New_Government_Bonds.csv\ncash = Cash_Portfolio.csv\n"
     "equities = Equity_Portfolio.csv\nparam_no_VA = Param_no_VA.csv\n"
     "sector_spread = Sector_Spread.csv\nparameters = Parameters.csv\nliability = Liability_Cashflow.csv\n"
     "mortality = mortality.csv\nunit_linked_policies = Unit_Linked_Policies.csv\n"
@@ -70,6 +73,25 @@ def test_get_configuration_reads_the_government_bond_file(tmp_path: Path) -> Non
     configuration = get_configuration(str(ini_file), os)
 
     assert configuration.input_government_bond_portfolio == os.path.join("base", "Input", "Government_Bond_Portfolio.csv")
+
+
+def test_get_configuration_reads_the_new_bond_files(tmp_path: Path) -> None:
+    ini_file = tmp_path / "ALM.ini"
+    ini_file.write_text(INPUT_SECTION)
+
+    configuration = get_configuration(str(ini_file), os)
+
+    assert configuration.input_new_corporate_bonds == os.path.join("base", "Input", "New_Corporate_Bonds.csv")
+    assert configuration.input_new_government_bonds == os.path.join("base", "Input", "New_Government_Bonds.csv")
+
+
+@pytest.mark.parametrize("key", ["new_corporate_bonds", "new_government_bonds"])
+def test_get_configuration_requires_the_new_bond_files(tmp_path: Path, key: str) -> None:
+    ini_file = tmp_path / "ALM.ini"
+    ini_file.write_text("\n".join(line for line in INPUT_SECTION.splitlines() if not line.startswith(key)))
+
+    with pytest.raises(KeyError, match=key):
+        get_configuration(str(ini_file), os)
 
 
 def test_get_corporate_bonds(tmp_path: Path) -> None:
@@ -264,3 +286,13 @@ def test_fixture_files_give_every_asset_a_sector() -> None:
     assert all(bond.sector is Sector.GOVERNMENT for bond in government_bonds)
     assert {share.sector for share in equities} == {Sector.BASIC_MATERIALS, Sector.CONSUMER_GOODS, Sector.ENERGY,
                                                      Sector.FINANCIALS, Sector.HEALTH_CARE, Sector.TECHNOLOGY}
+
+
+def test_fixture_new_bond_files_hold_only_a_header() -> None:
+    # So the test runs buy no new bonds, unless a test writes its own rows
+    conf = get_configuration(os.path.join(os.getcwd(), "unit_tests", "fixed_settings", "ALM.ini"), os)
+
+    for filename in (conf.input_new_corporate_bonds, conf.input_new_government_bonds):
+        assert len(Path(filename).read_text(encoding="utf-8-sig").splitlines()) == 1
+    assert get_new_corporate_bonds(conf.input_new_corporate_bonds) == {}
+    assert get_new_government_bonds(conf.input_new_government_bonds) is None

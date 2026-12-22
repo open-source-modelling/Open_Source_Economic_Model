@@ -656,3 +656,38 @@ def test_main_with_no_bands_trades_as_before(tmp_path: Path, monkeypatch: pytest
     results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
     assert (results["Band rebalancing sales"].iloc[1:] == 0).all()
     assert (results["Allocation bands breached"] == 0).all()
+
+
+def _write_new_bonds(tmp_path: Path, corporate_rows: list[str], government_rows: list[str]) -> None:
+    for name, column, rows in (
+        ("New_Corporate_Bonds.csv", "Sector", corporate_rows),
+        ("New_Government_Bonds.csv", "Issuer_Country", government_rows),
+    ):
+        (tmp_path / FIXTURE_INPUT / name).write_text(
+            "\n".join([f"Asset_Type,{column},Term_Years,Frequency", *rows]) + "\n", encoding="utf-8"
+        )
+
+
+@pytest.mark.parametrize("mode", ["cashflow", "unit_linked"])
+def test_main_without_bands_is_not_changed_by_new_bond_terms(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    # New bonds are only bought to bring a band back, and the fixture sets no band
+    _set_up_run(tmp_path, monkeypatch, mode)
+    results = tmp_path / "Output" / "Results.csv"
+    osem.main.main()
+    without_terms = results.read_bytes()
+    results.unlink()
+
+    _write_new_bonds(
+        tmp_path, ["Corporate_Bond,Financials,10,1", "Corporate_Bond,Industrials,5,2"], ["Government_Bond,Generic,15,1"]
+    )
+    osem.main.main()
+
+    assert results.read_bytes() == without_terms
+
+
+def test_main_rejects_new_bonds_in_a_sector_without_a_starting_bond(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    _write_new_bonds(tmp_path, ["Corporate_Bond,Financials,10,1", "Corporate_Bond,Retail,10,1"], [])
+
+    with pytest.raises(ValueError, match="holds no Retail corporate bond"):
+        osem.main.main()

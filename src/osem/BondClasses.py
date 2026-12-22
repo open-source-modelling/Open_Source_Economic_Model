@@ -247,6 +247,47 @@ class FixedCouponBond:
         disc_value: float = float(np.sum(nodisc_value))
         return disc_value
 
+    def par_coupon_rate(self, proj_period: int, curves: Curves, spread: float) -> float:
+        """
+        Calculate the coupon rate at which the bond is worth its notional on its issue date, as a
+        newly issued bond usually is:
+
+            (1 - D(T)) / (D(t_1) + ... + D(t_n))
+
+        where t_1 to t_n are the coupon dates, T is the maturity date and D is the discount
+        factor from the issue date on the yield curve plus a fixed extra spread. price_bond does
+        the discounting, so a bond with this coupon rate also reprices to its notional with it.
+        The bond's own coupon_rate, units and market_price are not used.
+
+        A coupon cannot be negative. When the yield at the maturity date, with the spread, is below
+        0, the rate is therefore 0, and the bond is worth more than its notional on its issue date.
+
+        Parameters
+        ----------
+        self: FixedCouponBond instance
+            The bond, of which the issue date, maturity date and coupon frequency are used.
+        proj_period: int
+            Projection year of the bond's issue date (0 at the modelling date). Selects the
+            projected curve, whose maturities are measured from that year.
+        curves: Curves
+            Instance of the Curves class with calibrated term structure.
+        spread: float
+            Extra spread over the risk free rate applied to the bond.
+
+        Returns
+        -------
+        float
+            The rate paid on each coupon date (per payment, not annualised), as for coupon_rate.
+        """
+        # generate_coupon_dates starts with the issue date itself, but a new bond pays its first
+        # coupon one period later, so its coupons are counted from the day after the issue date
+        unit_coupons: Dict[date, float] = {
+            coupon_date: 1.0 for coupon_date in self.generate_coupon_dates(self.issue_date + timedelta(days=1))
+        }
+        coupons_value = self.price_bond(unit_coupons, {}, self.issue_date, proj_period, curves, spread)
+        repayment_value = self.price_bond({}, {self.maturity_date: 1.0}, self.issue_date, proj_period, curves, spread)
+        return max((1.0 - repayment_value) / coupons_value, 0.0)
+
     def bisection_spread(self, x_start: float, x_end:float, modelling_date:date, proj_period:int, curves: Curves, precision: float, max_iter:int)->float:
         """
         Bisection root finding algorithm for finding the spread at which the bond's cash flows,

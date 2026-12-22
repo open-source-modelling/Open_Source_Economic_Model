@@ -11,6 +11,7 @@ from osem.BondClasses import BondPortfolio, CorpBond, FixedCouponBond, GovBond, 
 from osem.ConfigurationClass import Configuration
 from osem.EquityClasses import EquitySharePortfolio
 from osem.IndexClasses import TotalReturnIndexPortfolio, indices_by_asset_id
+from osem.NewBondClasses import derive_new_bond_assumptions
 from osem.AllocationClasses import AssetClass
 from osem.SectorClass import Sector, sector_column
 from osem.UnitLinkedClasses import UnitLinkedPortfolio, UnitLinkedFund, UnitLinkedPolicy
@@ -24,6 +25,8 @@ from osem.ImportData import (
     get_government_bonds,
     get_total_return_indices,
     get_allocation_bands,
+    get_new_corporate_bonds,
+    get_new_government_bonds,
     get_liability,
     get_unit_linked_policies,
     get_unit_linked_fund,
@@ -153,6 +156,8 @@ def main() -> None:
     government_bond_portfolio_file = conf.input_government_bond_portfolio
     index_portfolio_file = conf.input_index_portfolio
     allocation_bands_file = conf.input_allocation_bands
+    new_corporate_bonds_file = conf.input_new_corporate_bonds
+    new_government_bonds_file = conf.input_new_government_bonds
 
     # Import run parameters
     logger.info("Importing run parameters")
@@ -225,6 +230,11 @@ def main() -> None:
     # Raises if the bands are invalid or could never be met together
     bands = get_allocation_bands(allocation_bands_file)
     logger.info(f"{len(bands.bands())} allocation bands set")
+
+    logger.info("Import terms of newly issued corporate bonds")
+    new_corporate_terms = get_new_corporate_bonds(new_corporate_bonds_file)
+    logger.info("Import terms of newly issued government bonds")
+    new_government_terms = get_new_government_bonds(new_government_bonds_file)
 
     # GENERATE ALL SYNTHETIC EQUITIES HERE
     # synt_equity_portfolio
@@ -391,6 +401,22 @@ def main() -> None:
 
     logger.info("Calibrate corporate and government bond z-spreads")
     bd_zspread_df=bd_ptf.calibrate_bond_portfolio(zspread_df=bd_zspread_df, settings=settings, proj_period=proj_period, curves=curves)
+
+    logger.info("Take the spreads of newly issued bonds from the starting portfolio")
+    # Stops the run if a row of the new bond files has no starting bonds to take its spread from.
+    # The main loop does not buy new bonds yet: until it does, these numbers are only logged
+    new_bond_assumptions = derive_new_bond_assumptions(
+        bond_portfolio=bd_ptf,
+        zspreads=bd_zspread_df[settings.modelling_date],
+        market_values=bd_price_df[settings.modelling_date] * bd_units_df[settings.modelling_date],
+        corporate_terms=new_corporate_terms,
+        government_terms=new_government_terms,
+    )
+    for sector, spread in new_bond_assumptions.corporate_spreads.items():
+        share = new_bond_assumptions.corporate_shares[sector]
+        logger.info(f"New {sector} corporate bonds: spread {spread:.6f}, share {share:.4f}")
+    if new_bond_assumptions.government_spread is not None:
+        logger.info(f"New government bonds: spread {new_bond_assumptions.government_spread:.6f}")
 
     # --------- START MAIN LOOP THAT MOVES FORWARD IN TIME --------
     logger.info("Start main loop")

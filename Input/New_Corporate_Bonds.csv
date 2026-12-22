@@ -1,0 +1,13 @@
+Asset_Type,Sector,Term_Years,Frequency
+Corporate_Bond,Basic Materials,10,1
+Corporate_Bond,Consumer Goods,10,1
+Corporate_Bond,Consumer Services,10,1
+Corporate_Bond,Energy,10,1
+Corporate_Bond,Financials,10,1
+Corporate_Bond,Health Care,10,1
+Corporate_Bond,Industrials,10,1
+Corporate_Bond,Real Estate,10,1
+Corporate_Bond,Technology,10,1
+Corporate_Bond,Telecommunications,10,1
+Corporate_Bond,Transport,10,1
+Corporate_Bond,Utilities,10,1

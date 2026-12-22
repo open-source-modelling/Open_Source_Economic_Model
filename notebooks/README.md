@@ -37,6 +37,7 @@ The [`Documentation/`](../Documentation/) directory contains the maintained meth
 | `Index_Portfolio.csv` | The 15 illustrative total return indices of the live file, 10 units each (22,310 in all) |
 | `Unit_Linked_Policies.csv` | The first ten policies of the live file |
 | `Allocation_Bands.csv` | The header row only, so the notebook runs set no allocation bands |
+| `New_Corporate_Bonds.csv`, `New_Government_Bonds.csv` | The header row only, so the notebook runs buy no newly issued bonds |
 
 [`data/Output/Results.csv`](data/Output/Results.csv) is the result of a `cashflow` run on these inputs, read by `summary_charts.ipynb` and `total_return_index.ipynb`. After changing a file in `data/Input/`, rerun the model on them, then rerun the notebooks and their PDFs:
 

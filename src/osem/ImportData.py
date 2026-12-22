@@ -2,7 +2,7 @@ import os
 import pandas as pd
 import csv
 import configparser
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Sequence
 from datetime import date, datetime
 from osem.AllocationClasses import AllocationBand, AllocationBands, AllocationGroup, AssetClass
 from osem.CashClass import Cash
@@ -13,6 +13,7 @@ from osem.SectorClass import Sector
 from osem.SettingsClasses import Settings
 from osem.EquityClasses import EquityShare
 from osem.IndexClasses import TotalReturnIndex
+from osem.NewBondClasses import NewCorporateBondTerms, NewGovernmentBondTerms
 from osem.LiabilityClasses import Liability
 from osem.ConfigurationClass import Configuration
 from osem.UnitLinkedClasses import UnitLinkedPolicy, UnitLinkedFund
@@ -81,6 +82,8 @@ def get_configuration(ini_file: str, op_sys: Any = os, config_parser: Optional[c
         configuration.input_government_bond_portfolio = op_sys.path.join(input_path, inp["government_bonds"])
         configuration.input_index_portfolio = op_sys.path.join(input_path, inp["indices"])
         configuration.input_allocation_bands = op_sys.path.join(input_path, inp["allocation_bands"])
+        configuration.input_new_corporate_bonds = op_sys.path.join(input_path, inp["new_corporate_bonds"])
+        configuration.input_new_government_bonds = op_sys.path.join(input_path, inp["new_government_bonds"])
         configuration.input_cash_portfolio = op_sys.path.join(input_path, inp["cash"])
         configuration.input_equity_portfolio = op_sys.path.join(input_path, inp["equities"])
         configuration.input_param_no_VA = op_sys.path.join(input_path, inp["param_no_VA"])
@@ -131,6 +134,51 @@ def import_SWEiopa(param_file: str, curves_file: str, country: str) -> tuple[pd.
     return maturities_country, curve_country, extra_param, Qb
 
 
+def check_columns(fieldnames: Optional[Sequence[str]], columns: List[str], filename: str) -> None:
+    """
+    Check that an input file has every column that its loader reads.
+
+    Parameters
+    ----------
+    fieldnames: Optional[Sequence[str]]
+        The column names of the file, as read by csv.DictReader; None for an empty file
+    columns: List[str]
+        The columns the loader reads. Ex. columns = ["Asset_Type", "Sector"]
+    filename: str
+        Path to the input file, used in the error message
+
+    Returns
+    -------
+    None
+
+    Raises
+    ------
+    ValueError
+        If a column is missing
+    """
+    missing = [column for column in columns if column not in (fieldnames or [])]
+    if missing:
+        raise ValueError(f"{filename} has no {', '.join(missing)} column; the columns are {', '.join(columns)}")
+
+
+def describe_row(row: Dict[str, str]) -> str:
+    """
+    Name a row of an input file in an error message: by its asset id, or as "A row" in a file
+    without an Asset_ID column, such as the two new bond files.
+
+    Parameters
+    ----------
+    row: Dict[str, str]
+        One row of the input file, as read by csv.DictReader
+
+    Returns
+    -------
+    str
+        The start of the message. Ex. "Asset XXEQ00011250"
+    """
+    return f"Asset {row['Asset_ID']}" if "Asset_ID" in row else "A row"
+
+
 def check_asset_type(row: Dict[str, str], expected: str, filename: str) -> None:
     """
     Check that a row of an asset input file holds the asset type that its loader builds, so that
@@ -159,7 +207,7 @@ def check_asset_type(row: Dict[str, str], expected: str, filename: str) -> None:
         raise ValueError(f"{filename} has no Asset_Type column; every row must have Asset_Type {expected}")
     if asset_type != expected:
         raise ValueError(
-            f"Asset {row.get('Asset_ID')} in {filename} has Asset_Type {asset_type}, "
+            f"{describe_row(row)} in {filename} has Asset_Type {asset_type}, "
             f"but this file can only hold {expected} rows"
         )
 
@@ -196,7 +244,7 @@ def read_sector(row: Dict[str, str], filename: str) -> Sector:
     except ValueError:
         allowed = ", ".join(sector.value for sector in Sector)
         raise ValueError(
-            f"Asset {row.get('Asset_ID')} in {filename} has Sector {value!r}, which is not one of the "
+            f"{describe_row(row)} in {filename} has Sector {value!r}, which is not one of the "
             f"sectors: {allowed}"
         ) from None
 
@@ -358,9 +406,7 @@ def get_allocation_bands(filename: str) -> AllocationBands:
     bands: List[AllocationBand] = []
     with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
         reader = csv.DictReader(csv_file)
-        missing = [column for column in columns if column not in (reader.fieldnames or [])]
-        if missing:
-            raise ValueError(f"{filename} has no {', '.join(missing)} column; the columns are {', '.join(columns)}")
+        check_columns(reader.fieldnames, columns, filename)
         for row in reader:
             group_type = (row["Group_Type"] or "").strip()
             value = (row["Group"] or "").strip()
@@ -395,6 +441,154 @@ def get_allocation_bands(filename: str) -> AllocationBands:
                 ) from None
             bands.append(AllocationBand(group, min_weight, max_weight))
     return AllocationBands(bands)
+
+
+def read_term_years(row: Dict[str, str], filename: str) -> int:
+    """
+    Read the Term_Years column of one row of a new bond file.
+
+    Parameters
+    ----------
+    row: Dict[str, str]
+        One row of the input file, as read by csv.DictReader
+    filename: str
+        Path to the input file, used in the error message
+
+    Returns
+    -------
+    int
+        The term in years. Ex. 10
+
+    Raises
+    ------
+    ValueError
+        If the value is empty or not a whole number
+    """
+    try:
+        return int(row["Term_Years"])
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"{describe_row(row)} in {filename} has Term_Years {row['Term_Years']!r}, which is not a whole number"
+        ) from None
+
+
+def read_frequency(row: Dict[str, str], filename: str) -> Frequency:
+    """
+    Read the Frequency column of one row of a new bond file: the number of coupons paid a year.
+
+    Parameters
+    ----------
+    row: Dict[str, str]
+        One row of the input file, as read by csv.DictReader
+    filename: str
+        Path to the input file, used in the error message
+
+    Returns
+    -------
+    Frequency
+        The coupon frequency. Ex. Frequency.BIANNUAL for the value 2
+
+    Raises
+    ------
+    ValueError
+        If the value is not one of the Frequency values
+    """
+    try:
+        return Frequency(int(row["Frequency"]))
+    except (TypeError, ValueError):
+        allowed = ", ".join(str(frequency.value) for frequency in Frequency)
+        raise ValueError(
+            f"{describe_row(row)} in {filename} has Frequency {row['Frequency']!r}, which is not one of the "
+            f"numbers of coupons a year: {allowed}"
+        ) from None
+
+
+def get_new_corporate_bonds(filename: str) -> Dict[Sector, NewCorporateBondTerms]:
+    """
+    Load the file with the terms on which new corporate bonds are bought during the projection.
+    Each row sets the terms of one sector, in the columns Asset_Type (always Corporate_Bond),
+    Sector, Term_Years (whole years from issue to maturity) and Frequency (coupons paid a year).
+
+    A sector with no row gets no new bonds. A file with only the header row switches new
+    corporate bonds off.
+
+    Parameters
+    ----------
+    filename: string
+        Relative path to the new corporate bond file
+
+    Returns
+    -------
+    Dict[Sector, NewCorporateBondTerms]
+        The terms of each sector with a row, in file order. Empty if there are no rows
+
+    Raises
+    ------
+    ValueError
+        If a column is missing, a row's Asset_Type is not Corporate_Bond, its Sector is not valid
+        (see read_sector) or is Government, its Term_Years is not a whole number above 0, its
+        Frequency is not one of the Frequency values, or a sector has more than one row
+    """
+    columns = ["Asset_Type", "Sector", "Term_Years", "Frequency"]
+    terms: Dict[Sector, NewCorporateBondTerms] = {}
+    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
+        reader = csv.DictReader(csv_file)
+        check_columns(reader.fieldnames, columns, filename)
+        for row in reader:
+            check_asset_type(row, "Corporate_Bond", filename)
+            sector = read_sector(row, filename)
+            term_years = read_term_years(row, filename)
+            frequency = read_frequency(row, filename)
+            if sector in terms:
+                raise ValueError(f"{filename} has more than one row for {sector}; each sector can have only one")
+            try:
+                terms[sector] = NewCorporateBondTerms(sector, term_years, frequency)
+            except ValueError as error:
+                raise ValueError(f"{filename}: {error}") from None
+    return terms
+
+
+def get_new_government_bonds(filename: str) -> Optional[NewGovernmentBondTerms]:
+    """
+    Load the file with the terms on which new government bonds are bought during the projection.
+    Its only row sets the terms of all of them, in the columns Asset_Type (always
+    Government_Bond), Issuer_Country, Term_Years (whole years from issue to maturity) and
+    Frequency (coupons paid a year). A file with only the header row switches new government
+    bonds off.
+
+    Parameters
+    ----------
+    filename: string
+        Relative path to the new government bond file
+
+    Returns
+    -------
+    Optional[NewGovernmentBondTerms]
+        The terms of the new government bonds. None if there are no rows
+
+    Raises
+    ------
+    ValueError
+        If a column is missing, the row's Asset_Type is not Government_Bond, its Issuer_Country
+        is empty, its Term_Years is not a whole number above 0, its Frequency is not one of the
+        Frequency values, or there is more than one row
+    """
+    columns = ["Asset_Type", "Issuer_Country", "Term_Years", "Frequency"]
+    terms: Optional[NewGovernmentBondTerms] = None
+    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
+        reader = csv.DictReader(csv_file)
+        check_columns(reader.fieldnames, columns, filename)
+        for row in reader:
+            check_asset_type(row, "Government_Bond", filename)
+            if terms is not None:
+                raise ValueError(f"{filename} has more than one row; all new government bonds have the same terms")
+            term_years = read_term_years(row, filename)
+            frequency = read_frequency(row, filename)
+            try:
+                terms = NewGovernmentBondTerms((row["Issuer_Country"] or "").strip(), term_years, frequency)
+            except ValueError as error:
+                raise ValueError(f"{filename}: {error}") from None
+    return terms
 
 
 def get_equity_share(filename: str) -> Iterator[EquityShare]:

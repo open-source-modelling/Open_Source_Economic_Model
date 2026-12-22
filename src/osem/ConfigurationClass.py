@@ -15,6 +15,8 @@ class Configuration:
     input_government_bond_portfolio: str
     input_index_portfolio: str
     input_allocation_bands: str
+    input_new_corporate_bonds: str
+    input_new_government_bonds: str
     input_param_no_VA: str
     input_spread: str
     input_parameters: str
@@ -40,6 +42,8 @@ class Configuration:
         self.input_government_bond_portfolio: str = ""
         self.input_index_portfolio: str = ""
         self.input_allocation_bands: str = ""
+        self.input_new_corporate_bonds: str = ""
+        self.input_new_government_bonds: str = ""
         self.input_param_no_VA: str = ""
         self.input_spread: str = ""
         self.input_parameters: str = ""
