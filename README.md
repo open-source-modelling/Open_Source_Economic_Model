@@ -70,6 +70,8 @@ This installs `osem` in editable mode (from `pyproject.toml`, `src`-layout) alon
 osem
 ```
 
+`Input/Parameters.csv` sets how the model runs, such as the number of years in `n_proj_years`. If `manager_mode` is `llm` in it, the run also needs an account with Anthropic, as described [below](#let-a-language-model-play-the-manager). Set it to `rule` to run the model without one.
+
 Results are written to `Output/Results.csv`, including the market value of each sector at every date. The newly issued bonds that the model bought are listed in `Output/New_Bonds.csv`, the allocation bands that the run used in `Output/Allocation_Bands.csv`, and the decisions of the investment manager, if there is one, in `Output/Manager_Decisions.csv`. Unit-linked runs also write each policy's path to `Output/UL_Policy_History.csv`.
 
 Strategic asset allocation bands go in `Input/Allocation_Bands.csv`: a minimum and maximum weight for any asset class (`Equity`, `Corporate_Bond`, `Government_Bond`, `Total_Return_Index`) or sector, as a share of the invested assets. Every year, after the cash is invested or raised, the model sells what is above its band and buys what is below it, back to the band edge, trading as little as it can. A file with only its header row sets no bands.
@@ -78,11 +80,11 @@ Existing bonds mature, so the model can also buy newly issued ones to stay insid
 
 An investment manager can choose the mix of asset classes every year but the last, instead of the model going back to the nearest band edge. `manager_mode` in `Input/Parameters.csv` sets who that is:
 
-- `rule`, as it is now: there is no manager and only the bands count.
+- `rule`: there is no manager and only the bands count.
 - `llm`: a large language model plays the manager. See [below](#let-a-language-model-play-the-manager) how to set it up.
-- `replay`: the model follows the decisions in `Input/Manager_Decisions.csv`. It has one row per date: a share for each of the four asset classes, and a reason. The decisions in the file are invented, to try this out.
+- `replay`: the model follows the decisions in `Input/Manager_Decisions.csv`. It has one row for every date but the last: a share for each of the four asset classes, and a reason. The decisions in the file are invented, to try this out. They are for a run of 30 years, so `n_proj_years` must be 30.
 
-If a mix is not inside the bands, the model takes the closest one that is. `Output/Manager_Decisions.csv` has what was asked for, what was used and why. Copy it to `Input/` and set `manager_mode` to `replay` to get the same run again.
+If a mix is not inside the bands, the model takes the closest one that is. `Output/Manager_Decisions.csv` has what was asked for, what was used and why. To get the same run again, copy it to `Input/`, set `manager_mode` to `replay` and keep the other inputs.
 
 Every run also creates `Output/Report.html`. Open it in a browser to see how the assets compare with what they must cover, what moved the balance in any year, how the investments are split across sectors at the start and the end of the run, whether every allocation band was kept, how much was spent on newly issued bonds, what the investment manager decided and why, and in unit-linked runs the reserve movement and each policy's value. The report is a single file that works offline. It is rebuilt from the saved csv files, so you can recreate it without running the model again:
 
@@ -103,6 +105,8 @@ pip install -e ".[llm]"
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 ```
 
+If an older version of the `anthropic` package is installed, the first command upgrades it. After you set `ANTHROPIC_API_KEY` in Windows, open a new terminal, and restart your editor if you run the model from there.
+
 Then set `manager_mode` to `llm` in `Input/Parameters.csv` and run the model as usual. Every year the manager gets a short summary of the fund, and answers with a share for each asset class and a reason.
 
 - `Input/Manager_Character.txt` says who the manager is, in plain words. Change it to get another manager.
@@ -112,6 +116,8 @@ Then set `manager_mode` to `llm` in `Input/Parameters.csv` and run the model as 
 The manager sees only what a person could know on that date: the value of the assets and the policies, the cash that was invested, the 10-year yield, the spread of new corporate bonds, the weight and the return of each asset class, and its own last decisions. Only this and the instructions, with the text of the character, are sent to Anthropic, which keeps them for 30 days with Claude Opus 5.6. No customer, policy or single position is sent.
 
 A run of 30 years makes 29 calls, which cost an estimated $0.25 to $1 in all with Claude Opus 5.6. For a cheap first try, set `n_proj_years` to 3, which makes 2 calls. The answers differ from run to run, even with the same inputs, so use `replay` to repeat a run. If a call fails, the run stops and says why, and the years before it are saved.
+
+The markets in the model are steady: equities earn almost the same return every year, and no year is a bad one. The manager therefore has little to react to, and a run does not show how it would act in a crisis.
 
 ## For coding agents
 
