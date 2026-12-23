@@ -115,7 +115,7 @@ flowchart TB
 | `src/osem/NewBondClasses.py` | Newly issued bonds: `NewCorporateBondTerms` and `NewGovernmentBondTerms` (term and coupon frequency, read from the two new bond files), `derive_new_bond_assumptions` (the spreads and the corporate sector shares taken from the starting portfolio, as `NewBondAssumptions`, whose `issuable_shares` lists where new bonds can be bought), `create_new_bond` (a `CorpBond` or `GovBond` issued at par), `create_new_bonds` (one for each amount that rebalancing has to buy) and `new_bonds_to_frame` (the rows of `New_Bonds.csv`) |
 | `src/osem/IndexClasses.py` | `TotalReturnIndex` (a total return index position: no cash flows, its level grows at the total return net of its own index fee, `net_growth_rate`), `indices_by_asset_id` (keys indices by id, rejecting repeats), `TotalReturnIndexPortfolio` wrapper |
 | `src/osem/LiabilityClasses.py` | Aggregated liability cash-flow profile (`cashflow` mode) |
-| `src/osem/UnitLinkedClasses.py` | Unit-linked policy/fund/portfolio classes (`unit_linked` mode) |
+| `src/osem/UnitLinkedClasses.py` | Unit-linked policy/fund/portfolio classes (`unit_linked` mode), and new business: `NewBusinessPolicy` (one row of the new business file), `create_new_policies` (the `UnitLinkedPolicy` objects sold on one date) and `new_business_premium` (the initial premiums they pay and the entry fees in them) |
 | `src/osem/ImportData.py` | Load `ALM.ini`, CSV inputs, EIOPA curve files |
 | `src/osem/ConfigurationClass.py` / `src/osem/SettingsClasses.py` | Config and run parameters (`liability_mode`, `random_seed`) |
 | `src/osem/CashClass.py` | Initial cash balance |
@@ -286,10 +286,10 @@ When adding a new date column in the loop, carry forward from `previous_date`, t
 
 ### CSV import (`ImportData.py`)
 
-- Single-object loaders: `get_configuration()`, `get_settings()`, `get_cash()`, `get_liability()`, `get_unit_linked_fund()`, `get_society()`, `get_allocation_bands()`, `get_new_corporate_bonds()` (the terms by sector) and `get_new_government_bonds()` (one set of terms, or `None`).
+- Single-object loaders: `get_configuration()`, `get_settings()`, `get_cash()`, `get_liability()`, `get_unit_linked_fund()`, `get_society()`, `get_allocation_bands()`, `get_new_corporate_bonds()` (the terms by sector), `get_new_government_bonds()` (one set of terms, or `None`) and `get_unit_linked_new_business()` (a list with one `NewBusinessPolicy` per row).
 - Row iterators: `get_equity_share()`, `get_corporate_bonds()`, `get_government_bonds()`, `get_total_return_indices()`, `get_unit_linked_policies()` → `Iterator` (one instance per CSV row).
 - The bond, new bond and index loaders call `check_asset_type()` on every row and raise if its `Asset_Type` is not `Corporate_Bond`, `Government_Bond` or `Total_Return_Index` respectively, so a row in the wrong file fails loudly.
-- The allocation band and new bond loaders check for missing columns with `check_columns()` before they read a row.
+- The allocation band, new bond and new business loaders check for missing columns with `check_columns()` before they read a row.
 - Every asset loader reads `Asset_ID` as text, stripped of spaces, never as `int`.
 - Every asset loader, and `get_new_corporate_bonds()`, reads the `Sector` column with `read_sector()`. It accepts only the exact spelling of a `Sector` value, such as `Health Care` (spaces around it are ignored), and raises, naming the file, the asset and the allowed values, for a missing column or an empty or unknown value. There is no default sector.
 - Use `encoding="utf-8-sig"`, `csv.DictReader`, dates as `'%d/%m/%Y'`.
@@ -457,6 +457,7 @@ Do not introduce PascalCase or camelCase for a new function or method, even to v
 | Sector spreads | `Input/Sector_Spread.csv` (configured in `ALM.ini`; not yet used in main loop) |
 | Liabilities | `Input/Liability_Cashflow.csv` (`cashflow` mode): 306 illustrative payments, about one a month from February 2027 to December 2052, up to 2 million each and 296.4 million in all. The original payments were multiplied by 20,000, so that a `cashflow` run pays out about as much as a `unit_linked` run pays for deaths and lapses (300.5 million over 30 years). At the modelling date they are worth about 189 million on the risk-free curve, and the unit-linked policies 184.1 million |
 | Unit-linked policies / fund | `Input/Unit_Linked_Policies.csv`, `Input/Unit_Linked_Fund.csv` (`unit_linked` mode) |
+| Unit-linked new business | `Input/Unit_Linked_New_Business.csv` (`unit_linked_new_business` in `ALM.ini`; columns `Age` (whole years on joining), `Is_Female`, `Premium` (yearly, the first one paid a year after joining) and `MV` (the opening value, which the customer pays for with an initial premium of MV / (1 − entry fee))). Each row is one policy, and the same set is meant to be sold on every projection date. The live file holds 100 invented policies worth 497,500 in all; the fixture and notebook files hold only the header, which sells none. **The main loop does not read it yet**, so it does not change any results |
 | Mortality | `Input/mortality.csv` (used in `unit_linked` mode via `Society`) |
 | Output | `Output/Results.csv` (`summary_df`). The files in `Output/` are committed, with the results of a run on the live inputs |
 | Policy history | `Output/UL_Policy_History.csv` (`unit_linked` mode; one row per policy per date while in force, and one for its exit) |

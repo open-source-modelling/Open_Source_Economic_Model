@@ -1,9 +1,10 @@
 from dataclasses import dataclass
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict, Optional, Sequence, Tuple
 from datetime import date
 import math
 
 import pandas as pd
+from dateutil.relativedelta import relativedelta
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,42 @@ class UnitLinkedPolicy:
 
 
 @dataclass(frozen=True)
+class NewBusinessPolicy:
+    """
+    One policy that is sold on every projection date: one row of the unit-linked new business
+    file, read with get_unit_linked_new_business.
+
+    Parameters
+    ----------
+    age: int
+        Age of the customer in completed years on the joining date, from 0 to 120. Ex. age = 40
+    is_female: bool
+        Sex for mortality table lookup.
+    premium: float
+        Yearly premium, before premium growth. The first one is paid a year after joining. Ex. premium = 50
+    mv: float
+        Market value the policy opens with, which the customer pays for with the initial premium
+        (see new_business_premium). Ex. mv = 5000
+    """
+
+    age: int
+    is_female: bool
+    premium: float
+    mv: float
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.age <= 120:
+            raise ValueError(f"Age must be between 0 and 120, not {self.age}")
+        # Written so that nan is rejected too, as every comparison with nan is False
+        if not 0 <= self.premium < math.inf:
+            raise ValueError(f"Premium must be 0 or more, not {self.premium}")
+        if not 0 <= self.mv < math.inf:
+            raise ValueError(f"MV must be 0 or more, not {self.mv}")
+        if self.premium == 0 and self.mv == 0:
+            raise ValueError("Premium and MV cannot both be 0")
+
+
+@dataclass(frozen=True)
 class PolicyExit:
     """
     One policy leaving the portfolio during a period.
@@ -120,6 +157,76 @@ class UnitLinkedFund:
             raise ValueError("Entry fee must be between 0 and 1")
         if self.premium_growth < 0:
             raise ValueError("Premium growth cannot be negative")
+
+
+def create_new_policies(
+    profile: Sequence[NewBusinessPolicy], joining_date: date, first_policy_id: int
+) -> List[UnitLinkedPolicy]:
+    """
+    Create the policies that are sold on one date, one for each row of the new business file.
+    They are ordinary policies without a guarantee.
+
+    Parameters
+    ----------
+    profile: Sequence[NewBusinessPolicy]
+        The policies to sell, from get_unit_linked_new_business
+    joining_date: date
+        The projection date on which the customers join
+    first_policy_id: int
+        Policy id of the first new policy; the others follow in steps of 1. It has to be above
+        every id used so far. Ex. first_policy_id = 11394603
+
+    Returns
+    -------
+    List[UnitLinkedPolicy]
+        The new policies, in the order of the profile. Empty if the profile is empty
+    """
+    return [
+        UnitLinkedPolicy(
+            policy_id=policy_id,
+            # Half a year past the birthday, as customers are on average. age_at counts years of
+            # 365.25 days, so on the birthday itself the age often comes out a year too low
+            birth_date=joining_date - relativedelta(years=row.age, months=6),
+            is_female=row.is_female,
+            is_guaranteed=False,
+            premium=row.premium,
+            mv=row.mv,
+            gv=0.0,
+        )
+        for policy_id, row in enumerate(profile, start=first_policy_id)
+    ]
+
+
+def new_business_premium(policies: Sequence[UnitLinkedPolicy], fund: UnitLinkedFund) -> Tuple[float, float]:
+    """
+    Calculate the initial premium that new customers pay when they join, and the entry fee taken
+    from it. What is left after the fee is the market value the policies open with.
+
+    Parameters
+    ----------
+    policies: Sequence[UnitLinkedPolicy]
+        The policies sold on one date, from create_new_policies
+    fund: UnitLinkedFund
+        Fund parameters (entry_fee)
+
+    Returns
+    -------
+    Tuple[float, float]
+        The initial premiums of all the policies together, and the entry fees that are part of them.
+        Ex. (5000.0, 150.0) for one policy with an MV of 4850 and an entry fee of 3%
+
+    Raises
+    ------
+    ValueError
+        If the policies open with a market value but the entry fee is 100%, which leaves nothing for it
+    """
+    opening_value = sum(policy.mv for policy in policies)
+    if opening_value == 0:
+        return 0.0, 0.0
+    if fund.entry_fee == 1:
+        raise ValueError("New policies cannot open with a market value when the entry fee is 100% of the premium")
+    initial_premium = opening_value / (1.0 - fund.entry_fee)
+    return initial_premium, initial_premium - opening_value
 
 
 class UnitLinkedPortfolio:

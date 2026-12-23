@@ -43,6 +43,7 @@ INPUT_SECTION = (
     "equities = Equity_Portfolio.csv\nparam_no_VA = Param_no_VA.csv\n"
     "sector_spread = Sector_Spread.csv\nparameters = Parameters.csv\nliability = Liability_Cashflow.csv\n"
     "mortality = mortality.csv\nunit_linked_policies = Unit_Linked_Policies.csv\n"
+    "unit_linked_new_business = Unit_Linked_New_Business.csv\n"
     "unit_linked_fund = Unit_Linked_Fund.csv\noutput_path = Output\n"
 )
 

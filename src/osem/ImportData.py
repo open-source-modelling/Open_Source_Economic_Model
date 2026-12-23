@@ -16,7 +16,7 @@ from osem.IndexClasses import TotalReturnIndex
 from osem.NewBondClasses import NewCorporateBondTerms, NewGovernmentBondTerms
 from osem.LiabilityClasses import Liability
 from osem.ConfigurationClass import Configuration
-from osem.UnitLinkedClasses import UnitLinkedPolicy, UnitLinkedFund
+from osem.UnitLinkedClasses import NewBusinessPolicy, UnitLinkedPolicy, UnitLinkedFund
 
 
 def get_configuration(ini_file: str, op_sys: Any = os, config_parser: Optional[configparser.ConfigParser] = None) -> Configuration:
@@ -93,6 +93,7 @@ def get_configuration(ini_file: str, op_sys: Any = os, config_parser: Optional[c
                                                                   inp["liability"])
         configuration.input_mortality = op_sys.path.join(input_path, inp["mortality"])
         configuration.input_unit_linked_policies = op_sys.path.join(input_path, inp["unit_linked_policies"])
+        configuration.input_unit_linked_new_business = op_sys.path.join(input_path, inp["unit_linked_new_business"])
         configuration.input_unit_linked_fund = op_sys.path.join(input_path, inp["unit_linked_fund"])
 
         output_path = op_sys.path.join(configuration.base_folder, inp["output_path"])
@@ -762,6 +763,54 @@ def get_unit_linked_policies(filename: str) -> Iterator[UnitLinkedPolicy]:
                 gv=float(row["GV"]),
             )
             yield policy
+
+
+def get_unit_linked_new_business(filename: str) -> List[NewBusinessPolicy]:
+    """
+    Load the profile of the unit-linked policies that are sold on every projection date. Each row
+    is one policy, in the columns Age (whole years on joining), Is_Female (0 or 1), Premium (the
+    yearly premium) and MV (the market value the policy opens with). The same set of policies is
+    sold on every date, so the file has no policy ids and no birth dates.
+
+    A file with only the header row switches new business off.
+
+    Parameters
+    ----------
+    filename: string
+        Relative path to the unit-linked new business file
+
+    Returns
+    -------
+    List[NewBusinessPolicy]
+        The policies in file order. Empty if there are no rows
+
+    Raises
+    ------
+    ValueError
+        If a column is missing, a value is empty or not a number, Age is not a whole number,
+        Is_Female is not 0 or 1, or a value is not allowed (see NewBusinessPolicy). The message
+        gives the row, counting the first one below the header as row 1
+    """
+    profile: List[NewBusinessPolicy] = []
+    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
+        reader = csv.DictReader(csv_file)
+        check_columns(reader.fieldnames, ["Age", "Is_Female", "Premium", "MV"], filename)
+        for row_number, row in enumerate(reader, start=1):
+            try:
+                is_female = (row["Is_Female"] or "").strip()
+                if is_female not in ("0", "1"):
+                    raise ValueError(f"Is_Female must be 0 or 1, not {row['Is_Female']!r}")
+                profile.append(
+                    NewBusinessPolicy(
+                        age=int(row["Age"]),
+                        is_female=is_female == "1",
+                        premium=float(row["Premium"]),
+                        mv=float(row["MV"]),
+                    )
+                )
+            except (TypeError, ValueError) as error:  # A row that is cut short gives None, a TypeError
+                raise ValueError(f"Row {row_number} of {filename}: {error}") from None
+    return profile
 
 
 def get_unit_linked_fund(filename: str) -> UnitLinkedFund:
