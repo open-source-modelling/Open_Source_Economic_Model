@@ -8,3 +8,4 @@ Tau,0.0001
 Modelling_Date,30/09/2026
 liability_mode,unit_linked
 random_seed,42
+manager_mode,rule

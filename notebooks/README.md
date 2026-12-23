@@ -39,6 +39,8 @@ The [`Documentation/`](../Documentation/) directory contains the maintained meth
 | `Unit_Linked_Policies.csv` | The first ten policies of the live file |
 | `Allocation_Bands.csv` | The header row only, so the notebook runs set no allocation bands |
 | `New_Corporate_Bonds.csv`, `New_Government_Bonds.csv` | The header row only, so the notebook runs buy no newly issued bonds |
+| `Manager.csv`, `Manager_Character.txt` | Copies of the live files. They are not read, as `manager_mode` is `rule` |
+| `Manager_Decisions.csv` | The header row only, as `manager_mode` is `rule`: no investment manager chooses the mix in the notebook runs |
 | `Cashflow_New_Business.csv` | The header row only, so the notebook runs have no premium or payment for new business |
 | `Unit_Linked_New_Business.csv` | The header row only, so the notebook runs sell no new unit-linked policies. `unit_linked` shows new business with two example policies of its own |
 

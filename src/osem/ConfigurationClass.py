@@ -17,6 +17,9 @@ class Configuration:
     input_allocation_bands: str
     input_new_corporate_bonds: str
     input_new_government_bonds: str
+    input_manager_settings: str
+    input_manager_character: str
+    input_manager_decisions: str
     input_param_no_VA: str
     input_spread: str
     input_parameters: str
@@ -46,6 +49,9 @@ class Configuration:
         self.input_allocation_bands: str = ""
         self.input_new_corporate_bonds: str = ""
         self.input_new_government_bonds: str = ""
+        self.input_manager_settings: str = ""
+        self.input_manager_character: str = ""
+        self.input_manager_decisions: str = ""
         self.input_param_no_VA: str = ""
         self.input_spread: str = ""
         self.input_parameters: str = ""

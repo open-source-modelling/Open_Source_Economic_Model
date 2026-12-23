@@ -70,6 +70,11 @@ th, td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--lin
 th { font-weight: 500; color: var(--ink-2); }
 th:first-child, td:first-child { text-align: left; }
 #band-table th:nth-child(2), #band-table td:nth-child(2) { text-align: left; }
+/* The reason is a sentence or more, so it takes the room that the other columns do not need */
+#manager-table th { white-space: normal; vertical-align: bottom; }
+#manager-table td { vertical-align: top; }
+#manager-table th:last-child, #manager-table td:last-child { text-align: left; white-space: normal; min-width: 220px; }
+.asked { color: var(--ink-3); font-size: 12px; }
 #horizon { display: flex; gap: 8px; margin-top: 18px; }
 #horizon[hidden] { display: none; }
 @media (max-width: 480px) {
@@ -124,9 +129,17 @@ th:first-child, td:first-child { text-align: left; }
 <div class="table-wrap"><table id="sector-table"></table></div>
 </section>
 
+<section id="manager" hidden>
+<h2>Manager's decisions</h2>
+<p class="note">Every year but the last, the manager chooses each asset class's share of the investments, cash excluded, and the model trades to it. If the mix is not allowed, the model takes the closest one that is. The share that the manager asked for is then below the one that was used.</p>
+<div class="banner" id="manager-banner" hidden></div>
+<p class="sub" id="manager-sales"></p>
+<div class="table-wrap"><table id="manager-table"></table></div>
+</section>
+
 <section id="bands" hidden>
 <h2>Allocation bands</h2>
-<p class="note">Each band's limits on the share of the investments, cash excluded, and its group's weight at the start and the end of the run, then its lowest and highest weight in the years after the start. Every year the model sells what is above its band and buys what is below it, back to the band edge. The start is not rebalanced, so it may lie outside a band. A year is listed as breached if the weight was still outside the band after rebalancing.</p>
+<p class="note">Each band's limits on the share of the investments, cash excluded, and its group's weight at the start and the end of the run, then its lowest and highest weight in the years after the start. <span id="band-rule">Every year the model sells what is above its band and buys what is below it, back to the band edge.</span> The start is not rebalanced, so it may lie outside a band. A year is listed as breached if the weight was still outside the band after rebalancing.</p>
 <div class="banner" id="band-banner" hidden></div>
 <p class="sub" id="band-sales"></p>
 <p class="sub" id="new-bonds" hidden></p>
@@ -350,6 +363,21 @@ function bandTable() {
   return '<thead><tr>' + head.map(h => '<th scope="col">' + h + '</th>').join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody>';
 }
 
+// The reasons are free text, so they must not be read as part of the page
+const escapeHtml = text => text.replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+
+function decisionTable() {
+  const head = ['Year', ...D.decisions[0].weights.map(w => w.name), 'Reason'];
+  const rows = D.decisions.map(d => {
+    const cells = d.weights.map(w => {
+      const used = percent(w.used), asked = percent(w.asked);
+      return '<td class="num">' + used + (asked === used ? '' : '<br><span class="asked">asked ' + asked + '</span>') + '</td>';
+    });
+    return '<tr><td>' + d.year + '</td>' + cells.join('') + '<td>' + escapeHtml(d.reason) + '</td></tr>';
+  });
+  return '<thead><tr>' + head.map(h => '<th scope="col">' + h + '</th>').join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody>';
+}
+
 function yearTable() {
   const head = ['Year', 'Government bonds', 'Equities', 'Corporate bonds', 'Indices', 'Cash', 'Total', UNIT_LINKED ? 'Reserve' : 'Remaining payments'];
   const rows = D.years.map((year, i) => '<tr><td>' + year + '</td>' + [D.government_bond[i], D.equity[i], D.corporate_bond[i], D.index[i], D.cash[i], D.total[i], D.obligation[i]].map(v => '<td class="num">' + fmt(v) + '</td>').join('') + '</tr>');
@@ -389,6 +417,19 @@ if (UNIT_LINKED) {
   }
 }
 el('year-table').innerHTML = yearTable();
+const sales = D.band_sales.slice(1).reduce((total, v) => total + (v || 0), 0);
+const newBonds = D.new_bonds.length ? 'Of this, ' + D.new_bonds.map(b => fmt(b.amount) + ' went into newly issued ' + b.type + ' bonds').join(' and ') + '.' : '';
+if (D.decisions.length) {
+  el('manager').hidden = false;
+  el('manager-table').innerHTML = decisionTable();
+  const missed = D.decisions.filter(d => !d.reached).map(d => d.year);
+  if (missed.length) {
+    el('manager-banner').hidden = false;
+    el('manager-banner').textContent = 'The portfolio could not be brought to the mix in ' + yearRanges(missed) + ', because of the sector bands. It was only brought back inside the bands.';
+  }
+  el('manager-sales').textContent = 'Trading to the mix sold ' + fmt(sales) + ' over the run, and bought the same. ' + newBonds;
+  el('band-rule').textContent = "The manager's mix has to stay inside the bands. On the last date there is no decision, so the model sells what is above its band and buys what is below it, back to the band edge.";
+}
 if (D.bands.length) {
   el('bands').hidden = false;
   el('band-table').innerHTML = bandTable();
@@ -398,11 +439,11 @@ if (D.bands.length) {
     el('band-banner').textContent = 'Rebalancing could not keep every weight inside its band: ' +
       breached.map(b => b.name + ' in ' + yearRanges(b.breach_years)).join('; ') + '. A group with no positions left cannot be bought, except with newly issued bonds.';
   }
-  const sales = D.band_sales.slice(1).reduce((total, v) => total + (v || 0), 0);
-  el('band-sales').textContent = 'Rebalancing to the bands sold ' + fmt(sales) + ' over the run, and bought the same.';
-  if (D.new_bonds.length) {
-    el('new-bonds').hidden = false;
-    el('new-bonds').textContent = 'Of this, ' + D.new_bonds.map(b => fmt(b.amount) + ' went into newly issued ' + b.type + ' bonds').join(' and ') + '.';
+  // With a manager, the amounts are above, with the decisions they come from
+  if (!D.decisions.length) {
+    el('band-sales').textContent = 'Rebalancing to the bands sold ' + fmt(sales) + ' over the run, and bought the same.';
+    el('new-bonds').textContent = newBonds;
+    el('new-bonds').hidden = !newBonds;
   }
 }
 if (D.sectors.length) el('sector-table').innerHTML = sectorTable();

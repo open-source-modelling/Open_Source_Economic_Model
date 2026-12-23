@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -8,6 +9,7 @@ import pandas as pd
 from osem.AllocationClasses import AllocationBand, AllocationBands, AssetClass
 from osem.ImportData import get_allocation_bands
 from osem.MainLoop import BAND_TOLERANCE
+from osem.ManagerClass import used_weight_column
 from osem.SectorClass import Sector, sector_column
 from osem.logging_utils import get_file_logger
 
@@ -16,6 +18,7 @@ logger = get_file_logger(__name__, "ALM.log")
 RESULTS_FILE = "Results.csv"
 POLICY_HISTORY_FILE = "UL_Policy_History.csv"
 ALLOCATION_BANDS_FILE = "Allocation_Bands.csv"
+MANAGER_DECISIONS_FILE = "Manager_Decisions.csv"
 REPORT_FILE = "Report.html"
 TEMPLATE_FILE = "report_template.html"
 CHART_LIBRARY_FILE = "chart.umd.js"
@@ -414,6 +417,48 @@ def _allocation_bands(results: pd.DataFrame, bands: AllocationBands) -> List[Dic
     return described
 
 
+def _manager_decisions(results: pd.DataFrame, decisions: pd.DataFrame) -> List[Dict[str, Any]]:
+    """
+    Describe each decision of the manager for the report: the weights asked for, the weights that
+    were used, the reason, and whether the portfolio had the weights that were used after the
+    trades of that date.
+
+    Parameters
+    ----------
+    results: pd.DataFrame
+        The contents of Results.csv
+    decisions: pd.DataFrame
+        The contents of Manager_Decisions.csv
+
+    Returns
+    -------
+    List[Dict[str, Any]]
+        One entry per decision, in file order. The weights are a list with the name of each asset
+        class, in reporting order
+    """
+    described: List[Dict[str, Any]] = []
+    for row in decisions.to_dict("records"):
+        decided_on = datetime.strptime(str(row["Date"]), "%d/%m/%Y").date()
+        used = {asset_class: float(row[used_weight_column(asset_class)]) for asset_class in AssetClass}
+        described.append({
+            "year": decided_on.year,
+            "weights": [
+                {
+                    "name": str(asset_class).replace("_", " "),
+                    "asked": _rounded(row[asset_class.value]),
+                    "used": _rounded(weight),
+                }
+                for asset_class, weight in used.items()
+            ],
+            "reason": str(row["Reason"]),
+            "reached": not any(
+                _band_breached(results, AllocationBand(asset_class, weight, weight)).loc[str(decided_on)]
+                for asset_class, weight in used.items()
+            ),
+        })
+    return described
+
+
 def _new_bond_purchases(results: pd.DataFrame) -> List[Dict[str, Any]]:
     """
     Add up what the run spent on newly issued bonds, separately for corporate and government bonds.
@@ -560,7 +605,9 @@ def reconcile_results(results: pd.DataFrame, history: pd.DataFrame, bands: Alloc
     return checks
 
 
-def build_report_data(results: pd.DataFrame, history: pd.DataFrame, bands: AllocationBands) -> Dict[str, Any]:
+def build_report_data(
+    results: pd.DataFrame, history: pd.DataFrame, bands: AllocationBands, decisions: Optional[pd.DataFrame] = None
+) -> Dict[str, Any]:
     """
     Arrange the saved results into the structure that the report page draws from.
 
@@ -572,6 +619,8 @@ def build_report_data(results: pd.DataFrame, history: pd.DataFrame, bands: Alloc
         The contents of UL_Policy_History.csv, empty for a cashflow run
     bands: AllocationBands
         The allocation bands of the run, from Allocation_Bands.csv; empty if none were set
+    decisions: Optional[pd.DataFrame]
+        The contents of Manager_Decisions.csv. No rows, or None, if no manager decided in the run
 
     Returns
     -------
@@ -613,6 +662,7 @@ def build_report_data(results: pd.DataFrame, history: pd.DataFrame, bands: Alloc
         "bands": _allocation_bands(results, bands),
         "band_sales": _values(results["Band rebalancing sales"]),
         "new_bonds": _new_bond_purchases(results),
+        "decisions": _manager_decisions(results, decisions) if decisions is not None else [],
     }
 
     if unit_linked:
@@ -660,8 +710,8 @@ def create_report(output_path: str) -> Path:
     Parameters
     ----------
     output_path: str
-        The folder that holds Results.csv and Allocation_Bands.csv, and UL_Policy_History.csv for
-        a unit_linked run
+        The folder that holds Results.csv, Allocation_Bands.csv and Manager_Decisions.csv, and
+        UL_Policy_History.csv for a unit_linked run
 
     Returns
     -------
@@ -678,7 +728,9 @@ def create_report(output_path: str) -> Path:
         history = pd.read_csv(output_folder / POLICY_HISTORY_FILE, keep_default_na=False)
 
     bands = get_allocation_bands(str(output_folder / ALLOCATION_BANDS_FILE))
-    data = build_report_data(results, history, bands)
+    # Without keep_default_na=False, a decision without a reason would have the reason "nan"
+    decisions = pd.read_csv(output_folder / MANAGER_DECISIONS_FILE, keep_default_na=False)
+    data = build_report_data(results, history, bands, decisions)
     for band in data["bands"]:
         if band["breach_years"]:
             logger.warning("Allocation band on %s breached in %s", band["name"], ", ".join(map(str, band["breach_years"])))

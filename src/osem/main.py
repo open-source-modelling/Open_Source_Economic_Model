@@ -4,7 +4,7 @@ import logging
 import pandas as pd
 import numpy as np
 from datetime import date
-from typing import Dict, List, Optional, Union, cast
+from typing import Callable, Dict, List, Optional, Tuple, Union, cast
 from osem.CurvesClass import Curves
 from osem.SocietyClass import Society
 from osem.BondClasses import BondPortfolio, CorpBond, FixedCouponBond, GovBond, bonds_by_asset_id
@@ -13,6 +13,16 @@ from osem.EquityClasses import EquitySharePortfolio
 from osem.IndexClasses import TotalReturnIndexPortfolio, indices_by_asset_id
 from osem.NewBondClasses import create_new_bonds, derive_new_bond_assumptions, new_bonds_to_frame
 from osem.AllocationClasses import AssetClass
+from osem.ManagerClass import (
+    AssetMix,
+    AssetReturns,
+    ManagerCallError,
+    ManagerDecision,
+    ManagerSummary,
+    closest_mix,
+    decisions_to_frame,
+    manager_limits,
+)
 from osem.SectorClass import Sector, sector_column
 from osem.LiabilityClasses import NewBusinessCashFlow
 from osem.UnitLinkedClasses import (
@@ -35,6 +45,8 @@ from osem.ImportData import (
     get_allocation_bands,
     get_new_corporate_bonds,
     get_new_government_bonds,
+    get_manager_settings,
+    get_manager_decisions,
     get_liability,
     get_cashflow_new_business,
     get_unit_linked_policies,
@@ -45,7 +57,11 @@ from osem.ImportData import (
 from osem.TraceClass import tracer
 from osem.MainLoop import (
     rebalance_to_bands,
+    rebalance_to_mix,
+    tradable_cells,
     allocation_band_breaches,
+    asset_class_market_values,
+    asset_class_returns,
     add_new_bonds,
     BondTables,
     create_cashflow_dataframe,
@@ -113,6 +129,40 @@ def get_logging_level(logging_level: str) -> int:
     return logging.CRITICAL
 
 
+def save_results(
+    output_path: str,
+    summary_df: pd.DataFrame,
+    issued_bonds: List[Union[CorpBond, GovBond]],
+    manager_decisions: List[Tuple[ManagerDecision, AssetMix]],
+) -> None:
+    """
+    Save the files that hold a run up to the date it has reached, also when it has to stop before
+    the end: Results.csv, New_Bonds.csv and Manager_Decisions.csv. The last two are only a header
+    if there is nothing to list, so that the list of an earlier run is never left in the folder.
+
+    Parameters
+    ----------
+    output_path: str
+        The output folder
+    summary_df: pd.DataFrame
+        The results, one row per modelling date
+    issued_bonds: List[Union[CorpBond, GovBond]]
+        Every newly issued bond as it was bought
+    manager_decisions: List[Tuple[ManagerDecision, AssetMix]]
+        Every decision of the manager with the mix that was used
+
+    Returns
+    -------
+    None
+    """
+    summary_df.to_csv(os.path.join(output_path, "Results.csv"))
+    new_bonds_to_frame(issued_bonds).to_csv(os.path.join(output_path, "New_Bonds.csv"), index=False)
+    # The byte order mark makes Excel show accents in the reasons correctly
+    decisions_to_frame(manager_decisions).to_csv(
+        os.path.join(output_path, "Manager_Decisions.csv"), index=False, encoding="utf-8-sig"
+    )
+
+
 def main() -> None:
     """
     Run the asset-liability model from the current working directory and save the results.
@@ -130,12 +180,15 @@ def main() -> None:
     5. Closes matured bonds, then trades proportionally to drive the bank account toward zero.
        On the last date it only sells to cover a shortfall and never invests a surplus, so the
        run ends with the assets still held at market value and the cash left as cash
-    6. Rebalances to the strategic asset allocation bands. Where bonds have to be bought and the
-       new bond files have their terms, it buys newly issued bonds
+    6. Rebalances to the strategic asset allocation bands or, if a manager decides, to the mix of
+       asset classes that the manager chose for this date. The manager is an LLM that is asked on
+       this date, or a file with decisions. Where bonds have to be bought and the new bond files
+       have their terms, it buys newly issued bonds
 
     Results are written to Results.csv in the output folder set in ALM.ini, along with
     New_Bonds.csv (the newly issued bonds that were bought), Allocation_Bands.csv (the bands the
-    run used), UL_Policy_History.csv in unit_linked mode and the Report.html run report.
+    run used), Manager_Decisions.csv (what the manager decided), UL_Policy_History.csv in
+    unit_linked mode and the Report.html run report.
 
     Parameters
     ----------
@@ -149,10 +202,15 @@ def main() -> None:
     ------
     ValueError
         If there are more projection dates than projected curve years
+    ImportError
+        If an LLM is the manager and the anthropic package is not installed
+    ManagerCallError
+        If an LLM is the manager and no Anthropic account is set up
     RuntimeError
         If the assets run out: every position is sold and the bank account is still overdrawn.
-        Results.csv and New_Bonds.csv then hold the periods up to that date, and the other files
-        are not written
+        Results.csv, New_Bonds.csv and Manager_Decisions.csv then hold the periods up to that
+        date, and the other files are not written. Also if an LLM is the manager and a call
+        fails. The three files then hold the periods before that date
     """
     #logging.basicConfig(filename="ALM.log", level=logging.DEBUG)
 
@@ -166,7 +224,8 @@ def main() -> None:
     logging_level: int = get_logging_level(conf.logging_level)
     logging.basicConfig(
             format="%(levelname)s:%(name)s:(%(asctime)s):%(message)s (Line: %(lineno)d [%(filename)s])",
-            level=logging_level,
+            # Only for other packages. The anthropic package writes many DEBUG lines for each call
+            level=max(logging_level, logging.INFO),
         )
     set_log_level(logging_level)  # Every module's log file, and the console
     logger.info("Configuration loaded")
@@ -442,6 +501,24 @@ def main() -> None:
             f"{settings.n_proj_years} years"
         )
 
+    # Asks an LLM for a decision, if manager_mode is "llm"
+    ask_manager: Optional[Callable[[ManagerSummary], ManagerDecision]] = None
+    if settings.manager_mode == "llm":
+        logger.info("Set up the LLM that plays the manager")
+        # Imported here, because only this mode needs the anthropic package
+        from osem.LLMManagerClass import LLMManager
+        ask_manager = LLMManager(get_manager_settings(conf.input_manager_settings, conf.input_manager_character)).decide
+    # The return of every asset class in each period so far, to show to the LLM
+    returns_by_date: Dict[date, AssetReturns] = {}
+    # The decisions to follow, by date, if manager_mode is "replay"
+    replayed_decisions: Dict[date, ManagerDecision] = {}
+    if settings.manager_mode == "replay":
+        logger.info("Import the manager's decisions")
+        # The run ends on the last date, so there is nothing left to decide on it
+        replayed_decisions = get_manager_decisions(conf.input_manager_decisions, dates_of_interest.tolist()[:-1])
+    # Every decision with the mix that was used, for Manager_Decisions.csv
+    manager_decisions: List[Tuple[ManagerDecision, AssetMix]] = []
+
     previous_date: date = settings.modelling_date
 
     # --------- TIME 0 PREPARATIONS TO START THE MAIN LOOP --------
@@ -493,6 +570,8 @@ def main() -> None:
         time_frac = (current_date - previous_date).days / 365.25
 
         # -------- WHICH ASSET/LIABILITY FLOWS EXIRED IN THIS PERIOD AND ADD TO BANK ACCOUNT --------
+        # The flows of equities, bonds and indices before those of this period are removed below
+        asset_cash_flows = [[div_df], [cpn_df, not_df], []]
         # Asset cash flows paid out this period; added back to market value for the total return
         asset_income = 0.0
 
@@ -573,6 +652,18 @@ def main() -> None:
         )
         summary_df.loc[current_date, "After growth market value"] = float(total_market_value)
         summary_df.loc[current_date, "Portfolio return"] = portfolio_return
+        if ask_manager is not None:
+            returns_by_date[current_date] = asset_class_returns(
+                asset_classes=[
+                    Holdings(eq_price_df, eq_units_df),
+                    Holdings(bd_price_df, bd_units_df),
+                    Holdings(ix_price_df, ix_units_df),
+                ],
+                cash_flows=asset_cash_flows,
+                position_asset_classes=position_asset_classes,
+                previous_date=previous_date,
+                current_date=current_date,
+            )
 
         if use_unit_linked:
             assert ul_ptf is not None and ul_fund is not None and society is not None
@@ -672,21 +763,84 @@ def main() -> None:
             invest_surplus=current_date != settings.end_date,
         )
 
-        logger.info("Rebalance to the strategic asset allocation bands")
-        # Cash-neutral, so also on the last date: sells what is above its band to buy what is below
-        band_rebalance = rebalance_to_bands(
-            current_date=current_date,
-            bank_account=bank_account,
-            asset_classes=[
-                Holdings(eq_price_df, eq_units_df),
-                Holdings(bd_price_df, bd_units_df),
-                Holdings(ix_price_df, ix_units_df),
-            ],
-            position_asset_classes=position_asset_classes,
-            asset_sectors=asset_sectors,
-            bands=bands,
-            issuable_shares=new_bond_assumptions.issuable_shares(),
-        )
+        holdings = [
+            Holdings(eq_price_df, eq_units_df),
+            Holdings(bd_price_df, bd_units_df),
+            Holdings(ix_price_df, ix_units_df),
+        ]
+        issuable_shares = new_bond_assumptions.issuable_shares()
+        tradable = tradable_cells(holdings, position_asset_classes, asset_sectors, issuable_shares, current_date)
+        limits = manager_limits(bands, tradable)
+        decision = replayed_decisions.get(current_date)  # None on the last date, and without a replay
+        invested = portfolio_market_value(holdings, current_date)
+        # Nothing is left to decide on the last date, or after every asset had to be sold
+        if ask_manager is not None and current_date != settings.end_date and invested > 0:
+            logger.info("Ask the manager for the mix of asset classes")
+            liability_column = "UL reserve" if use_unit_linked else "Remaining liability payments"
+            ten_year_yield = curves.retrieve_rates(proj_period + 1, np.array([10.0]), "Yield", 0.0)
+            assert ten_year_yield is not None
+            summary = ManagerSummary(
+                summary_date=current_date,
+                assets=invested + float(bank_account[current_date].iloc[0]),
+                liability_name=(
+                    "Value of the policies" if use_unit_linked else "Payments still due to customers, not discounted"
+                ),
+                liability_value=float(summary_df[liability_column].loc[current_date]),
+                cash_invested=float(summary_df["Cash before trade"].loc[current_date]),
+                risk_free_yield=float(ten_year_yield["Yield"].iloc[0]),
+                new_bond_spread=new_bond_assumptions.average_corporate_spread(),
+                weights={
+                    asset_class: value / invested
+                    for asset_class, value in asset_class_market_values(
+                        holdings, position_asset_classes, current_date
+                    ).items()
+                },
+                limits=limits,
+                returns=dict(returns_by_date),
+                decisions=list(manager_decisions),
+            )
+            try:
+                decision = ask_manager(summary)
+            except ManagerCallError as error:
+                # Keep the periods before this one, and the decisions that were already paid for
+                save_results(conf.output_path, summary_df.drop(index=[current_date]), issued_bonds, manager_decisions)
+                logger.error(f"The manager gave no decision on {current_date}; the run stops")
+                raise RuntimeError(
+                    f"The manager gave no decision on {current_date}. {error}. Results.csv and "
+                    f"Manager_Decisions.csv hold the periods up to {previous_date}."
+                ) from error
+        if decision is None:
+            logger.info("Rebalance to the strategic asset allocation bands")
+            # Cash-neutral, so also on the last date: sells what is above its band to buy what is below
+            band_rebalance = rebalance_to_bands(
+                current_date=current_date,
+                bank_account=bank_account,
+                asset_classes=holdings,
+                position_asset_classes=position_asset_classes,
+                asset_sectors=asset_sectors,
+                bands=bands,
+                issuable_shares=issuable_shares,
+            )
+        else:
+            logger.info("Rebalance to the mix of asset classes that the manager chose")
+            mix = closest_mix(decision.weights, limits)
+            manager_decisions.append((decision, mix))
+            logger.info(", ".join(f"{asset_class} {weight:.2%}" for asset_class, weight in mix.items()))
+            band_rebalance, mix_reached = rebalance_to_mix(
+                current_date=current_date,
+                bank_account=bank_account,
+                asset_classes=holdings,
+                position_asset_classes=position_asset_classes,
+                asset_sectors=asset_sectors,
+                bands=bands,
+                mix=mix,
+                issuable_shares=issuable_shares,
+            )
+            if not mix_reached:
+                logger.warning(
+                    f"On {current_date} the portfolio could not be brought to the manager's mix, because of the "
+                    "sector bands. It was only brought back inside the bands"
+                )
         eq_units_df, bd_units_df, ix_units_df = band_rebalance.units
         bank_account = band_rebalance.bank_account
         for band in band_rebalance.breaches:
@@ -768,8 +922,7 @@ def main() -> None:
         end_cash = float(bank_account[current_date].iloc[0])
         if assets_exhausted(market_value=prev_mkt_value, cash=end_cash):
             # Keep the periods run so far, so the path to the shortfall can be traced
-            summary_df.to_csv(os.path.join(conf.output_path, "Results.csv"))
-            new_bonds_to_frame(issued_bonds).to_csv(os.path.join(conf.output_path, "New_Bonds.csv"), index=False)
+            save_results(conf.output_path, summary_df, issued_bonds, manager_decisions)
             logger.error(f"The assets ran out on {current_date}; Results.csv holds the periods up to then")
             raise RuntimeError(
                 f"The assets ran out on {current_date}: every position was sold to pay this period's "
@@ -781,9 +934,7 @@ def main() -> None:
         proj_period+=1
 
     logger.info("Main loop finished, saving results")
-    summary_df.to_csv(os.path.join(conf.output_path, "Results.csv"))
-    # Saved on every run, so that the list of an earlier run is never left in the folder
-    new_bonds_to_frame(issued_bonds).to_csv(os.path.join(conf.output_path, "New_Bonds.csv"), index=False)
+    save_results(conf.output_path, summary_df, issued_bonds, manager_decisions)
     # The bands the run used, for the report's breach check
     bands.to_frame().to_csv(os.path.join(conf.output_path, "Allocation_Bands.csv"), index=False)
     if use_unit_linked:

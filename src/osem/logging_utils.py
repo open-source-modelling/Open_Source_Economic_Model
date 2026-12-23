@@ -1,9 +1,10 @@
 """Shared per-module file-logger setup.
 
-`main.py`, `ReportClass.py`, `EquityClasses.py`, `BondClasses.py`, and
-`IndexClasses.py` each want a logger writing to a `.log` file (`ALM.log`,
-`EquityClasses.log`, `BondClass.log`, `IndexClasses.log`; `main.py` and
-`ReportClass.py` share `ALM.log`). Previously each module duplicated the same
+`main.py`, `ReportClass.py`, `EquityClasses.py`, `BondClasses.py`,
+`IndexClasses.py`, and `LLMManagerClass.py` each want a logger writing to a
+`.log` file (`ALM.log`, `EquityClasses.log`, `BondClass.log`,
+`IndexClasses.log`, `Manager.log`; `main.py` and `ReportClass.py` share
+`ALM.log`). Previously each module duplicated the same
 getLogger/setLevel/Formatter/FileHandler boilerplate independently, with one
 copy carrying a formatter typo (`%(mesage)s`). This module centralizes that
 setup so there is one formatter to get right and one place to change it, and
@@ -68,7 +69,8 @@ def get_file_logger(name: str, log_filename: str) -> logging.Logger:
         for handler in logger.handlers
     )
     if not has_handler:
-        file_handler = logging.FileHandler(log_path)
+        # Without an encoding, Windows cannot write every letter, such as those in a manager's reason
+        file_handler = logging.FileHandler(log_path, encoding="utf-8")
         file_handler.setFormatter(logging.Formatter(DEFAULT_FORMAT))
         logger.addHandler(file_handler)
 

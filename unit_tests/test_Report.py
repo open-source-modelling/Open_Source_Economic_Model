@@ -1,19 +1,24 @@
 import json
+import math
 import re
 import shutil
+import sys
 from datetime import date
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, List, Sequence, cast
 
 import osem.main
 import osem.ReportClass
 from osem.AllocationClasses import AllocationBand, AllocationBands, AssetClass
 from osem.BondClasses import CorpBond, GovBond
 from osem.MainLoop import BondTables, add_new_bonds
+from osem.ImportData import import_SWEiopa
+from osem.ManagerClass import AssetMix, ManagerDecision, ManagerSummary, decisions_to_frame
 from osem.NewBondClasses import create_new_bonds
 from osem.ReportClass import build_report_data, create_report, reconcile_results, render_report
 from osem.SectorClass import Sector, sector_column
@@ -143,9 +148,17 @@ def _sell_a_policy_in_the_first_year(results: pd.DataFrame, history: pd.DataFram
     return results, pd.concat([history, sold], ignore_index=True)
 
 
-def _save_no_bands(folder: Path) -> None:
-    # main.py always saves the bands next to the results, as a header only when there are none
-    NO_BANDS.to_frame().to_csv(folder / "Allocation_Bands.csv", index=False)
+def _save_run(
+    folder: Path,
+    results: pd.DataFrame,
+    bands: AllocationBands = NO_BANDS,
+    decisions: Sequence[tuple[ManagerDecision, AssetMix]] = (),
+) -> None:
+    # The files that main.py saves on every run for the report. The last two are only a header when
+    # there are no bands and no manager
+    results.to_csv(folder / "Results.csv")
+    bands.to_frame().to_csv(folder / "Allocation_Bands.csv", index=False)
+    decisions_to_frame(list(decisions)).to_csv(folder / "Manager_Decisions.csv", index=False, encoding="utf-8-sig")
 
 
 def _report_data(html: str) -> dict[str, Any]:
@@ -425,8 +438,7 @@ def test_render_report_cannot_be_closed_by_data(cashflow_results:pd.DataFrame)->
 
 
 def test_create_report_rebuilds_from_saved_files(tmp_path: Path, unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame)->None:
-    unit_linked_results.to_csv(tmp_path / "Results.csv")
-    _save_no_bands(tmp_path)
+    _save_run(tmp_path, unit_linked_results)
     policy_history.to_csv(tmp_path / "UL_Policy_History.csv", index=False)
 
     report_path = create_report(str(tmp_path))
@@ -438,8 +450,7 @@ def test_create_report_rebuilds_from_saved_files(tmp_path: Path, unit_linked_res
 
 
 def test_create_report_ignores_older_history_in_cashflow_run(tmp_path: Path, cashflow_results:pd.DataFrame)-> None:
-    cashflow_results.to_csv(tmp_path / "Results.csv")
-    _save_no_bands(tmp_path)
+    _save_run(tmp_path, cashflow_results)
     (tmp_path / "UL_Policy_History.csv").write_text("left over from an earlier run", encoding="utf-8")
 
     report_path = create_report(str(tmp_path))
@@ -449,8 +460,7 @@ def test_create_report_ignores_older_history_in_cashflow_run(tmp_path: Path, cas
 
 def test_create_report_flags_failed_check_in_report(tmp_path: Path, cashflow_results:pd.DataFrame)-> None:
     cashflow_results.loc[DATES[2], "End market value"] = 1071.0
-    cashflow_results.to_csv(tmp_path / "Results.csv")
-    _save_no_bands(tmp_path)
+    _save_run(tmp_path, cashflow_results)
 
     data = _report_data(create_report(str(tmp_path)).read_text(encoding="utf-8"))
 
@@ -514,6 +524,10 @@ def test_main_writes_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod
     # Written on every run, here with only its header as no bonds are bought without bands
     new_bonds = pd.read_csv(tmp_path / "Output" / "New_Bonds.csv")
     assert new_bonds.empty and new_bonds.columns[0] == "Asset_ID"
+    # Also written on every run, with only its header as no manager decides in this one
+    decisions = pd.read_csv(tmp_path / "Output" / "Manager_Decisions.csv")
+    assert decisions.empty and decisions.columns[0] == "Date"
+    assert data["decisions"] == []
     results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
     assert results["Equity market value"].notna().all()
     assert results["Bond market value"].notna().all()
@@ -821,8 +835,11 @@ def test_main_reads_only_the_new_business_file_of_its_mode(tmp_path: Path, monke
         osem.main.main()
 
 
-def test_main_stops_when_the_assets_run_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)->None:
+@pytest.mark.parametrize("manager", [False, True])
+def test_main_stops_when_the_assets_run_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manager: bool)->None:
     _set_up_run(tmp_path, monkeypatch, "unit_linked")
+    if manager:
+        _follow_mixes(tmp_path, [(0.2, 0.3, 0.4, 0.1)] * 9)
     # Policy values twenty times the assets: the payouts sell the whole portfolio within a few years
     policies = tmp_path / FIXTURE_INPUT / "Unit_Linked_Policies.csv"
     policies.write_text(
@@ -834,8 +851,9 @@ def test_main_stops_when_the_assets_run_out(tmp_path: Path, monkeypatch: pytest.
         "1005,18/09/1975,1,0,4500,1900000,0\n",
         encoding="utf-8",
     )
-    new_bonds = tmp_path / "Output" / "New_Bonds.csv"
-    new_bonds.write_text("left over from an earlier run", encoding="utf-8")
+    new_bonds, decisions = tmp_path / "Output" / "New_Bonds.csv", tmp_path / "Output" / "Manager_Decisions.csv"
+    for output_file in (new_bonds, decisions):
+        output_file.write_text("left over from an earlier run", encoding="utf-8")
 
     with pytest.raises(RuntimeError, match="The assets ran out on"):
         osem.main.main()
@@ -847,6 +865,9 @@ def test_main_stops_when_the_assets_run_out(tmp_path: Path, monkeypatch: pytest.
     assert 1 < len(results) < 11
     assert results["End market value"].iloc[-1] == pytest.approx(0.0)
     assert results["End cash"].iloc[-1] < 0
+    # With the decisions of the manager up to then. On the last of these dates nothing is left to trade
+    equity_used = pd.read_csv(decisions)["Equity_Used"].tolist()
+    assert equity_used == (pytest.approx([0.2] * (len(results) - 2) + [0.0]) if manager else [])
 
 
 # Bands the cashflow_results fixture meets on every date but the last, where equities hold
@@ -892,8 +913,7 @@ def test_reconciliation_catches_a_breach_count_that_does_not_match(cashflow_resu
 
 def test_create_report_reads_the_saved_bands(tmp_path: Path, cashflow_results: pd.DataFrame) -> None:
     cashflow_results["Allocation bands breached"] = [0.0, 0.0, 2.0]
-    cashflow_results.to_csv(tmp_path / "Results.csv")
-    FIXTURE_BANDS.to_frame().to_csv(tmp_path / "Allocation_Bands.csv", index=False)
+    _save_run(tmp_path, cashflow_results, FIXTURE_BANDS)
 
     data = _report_data(create_report(str(tmp_path)).read_text(encoding="utf-8"))
 
@@ -1118,3 +1138,297 @@ def test_main_buys_new_bonds_to_meet_the_bands(tmp_path: Path, monkeypatch: pyte
     assert {asset_id[:-5] for asset_id in new_ids} == {
         "NEW-Government_Bond-Generic", *(f"NEW-Corporate_Bond-{sector.replace(' ', '_')}" for sector in sectors)
     }
+
+
+# ---------- a manager decides on the mix of asset classes ----------
+
+def _decision(day: str, asked: Sequence[float], used: Sequence[float], reason: str = "") -> tuple[ManagerDecision, AssetMix]:
+    return ManagerDecision(date.fromisoformat(day), dict(zip(AssetClass, asked)), reason), dict(zip(AssetClass, used))
+
+
+def test_report_shows_the_decisions_of_the_manager(tmp_path: Path, cashflow_results: pd.DataFrame) -> None:
+    # What the portfolio holds on the first projection date. On the last date it holds other weights
+    held = [value / 1020.0 for value in (420.0, 270.0, 300.0, 30.0)]
+    reason = "Prices <fell>, so I buy \"cheap\" shares"
+    _save_run(tmp_path, cashflow_results, decisions=[
+        _decision(DATES[1], [0.5, 0.2, 0.3, 0.0], held, reason), _decision(DATES[2], held, held),
+    ])
+
+    html = create_report(str(tmp_path)).read_text(encoding="utf-8")
+
+    first, last = _report_data(html)["decisions"]
+    assert (first["year"], last["year"]) == (2024, 2025)
+    assert [weight["name"] for weight in first["weights"]] == [
+        "Equity", "Corporate Bond", "Government Bond", "Total Return Index"
+    ]
+    assert [weight["asked"] for weight in first["weights"]] == [0.5, 0.2, 0.3, 0.0]
+    assert [weight["used"] for weight in first["weights"]] == [round(weight, 6) for weight in held]
+    assert (first["reached"], last["reached"]) == (True, False)
+    # The reason is free text: it can be empty, and it is never read as part of the page
+    assert (first["reason"], last["reason"]) == (reason, "")
+    assert "escapeHtml(d.reason)" in html
+
+
+def _set_manager_mode(tmp_path: Path, manager_mode: str) -> None:
+    parameters = tmp_path / FIXTURE_INPUT / "Parameters.csv"
+    text = re.sub(r"manager_mode,[^\r\n]*", f"manager_mode,{manager_mode}", parameters.read_text(encoding="utf-8"))
+    parameters.write_text(text, encoding="utf-8")
+
+
+def _follow_mixes(tmp_path: Path, mixes: Sequence[Sequence[float]]) -> None:
+    # The manager asks for these mixes, one a year from the first projection date on
+    _set_manager_mode(tmp_path, "replay")
+    rows = [f"29/04/{2024 + year},{','.join(map(str, mix))},Year {year + 1}" for year, mix in enumerate(mixes)]
+    (tmp_path / FIXTURE_INPUT / "Manager_Decisions.csv").write_text(
+        "\n".join(["Date,Equity,Corporate_Bond,Government_Bond,Total_Return_Index,Reason", *rows]) + "\n", encoding="utf-8"
+    )
+
+
+def _asset_class_weights(results: pd.DataFrame) -> pd.DataFrame:
+    columns = ["Equity", "Corporate bond", "Government bond", "Index"]
+    return pd.DataFrame({
+        asset_class.value: results[f"{column} market value"] / results["End market value"]
+        for asset_class, column in zip(AssetClass, columns)
+    })
+
+
+@pytest.mark.parametrize("mode", ["cashflow", "unit_linked"])
+def test_main_trades_to_the_mix_of_the_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    _set_up_run(tmp_path, monkeypatch, mode)
+    _write_bands(tmp_path, [
+        "Asset_Class,Equity,0.10,0.20", "Asset_Class,Government_Bond,0.30,0.50", "Sector,Technology,0.00,0.05",
+    ])
+    # The second mix has more equities than the band allows, so 10 points move to each other asset class
+    asked = [(0.15, 0.30, 0.40, 0.15), (0.50, 0.05, 0.30, 0.15), (0.10, 0.45, 0.35, 0.10)] * 3
+    used = [(0.15, 0.30, 0.40, 0.15), (0.20, 0.15, 0.40, 0.25), (0.10, 0.45, 0.35, 0.10)] * 3
+    _follow_mixes(tmp_path, asked)
+    names = [asset_class.value for asset_class in AssetClass]
+
+    osem.main.main()
+
+    results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
+    weights = _asset_class_weights(results)
+    assert weights.iloc[1:10].to_numpy() == pytest.approx(np.array(used), abs=1e-9)
+    decisions = pd.read_csv(tmp_path / "Output" / "Manager_Decisions.csv")
+    assert decisions["Date"].tolist() == [f"29/04/{year}" for year in range(2024, 2033)]
+    assert decisions[names].to_numpy().tolist() == [list(mix) for mix in asked]
+    assert decisions[[f"{name}_Used" for name in names]].to_numpy() == pytest.approx(np.array(used), abs=1e-12)
+    # There is no decision on the last date, so then only the bands count
+    assert (results["Allocation bands breached"].iloc[1:] == 0).all()
+    data = _report_data((tmp_path / "Output" / "Report.html").read_text(encoding="utf-8"))
+    assert [decision["reason"] for decision in data["decisions"]] == [f"Year {year}" for year in range(1, 10)]
+    assert all(decision["reached"] for decision in data["decisions"])
+    assert all(check["passed"] for check in data["checks"])
+
+    # The saved decisions give the same run again
+    saved = {name: (tmp_path / "Output" / name).read_bytes() for name in ("Results.csv", "Manager_Decisions.csv")}
+    shutil.copy(tmp_path / "Output" / "Manager_Decisions.csv", tmp_path / FIXTURE_INPUT)
+    osem.main.main()
+    assert {name: (tmp_path / "Output" / name).read_bytes() for name in saved} == saved
+
+
+def _take_away_the_llm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # As if its input files were not there and the anthropic package was not installed
+    for name in ("Manager.csv", "Manager_Character.txt"):
+        (tmp_path / FIXTURE_INPUT / name).unlink()
+    monkeypatch.setitem(sys.modules, "anthropic", None)
+    monkeypatch.delitem(sys.modules, "osem.LLMManagerClass", raising=False)
+
+
+def test_main_needs_nothing_of_the_manager_without_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    (tmp_path / FIXTURE_INPUT / "Manager_Decisions.csv").unlink()
+    _take_away_the_llm(tmp_path, monkeypatch)
+
+    osem.main.main()
+
+
+def test_main_replay_needs_a_decision_for_every_date_but_the_last(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    _follow_mixes(tmp_path, [(0.2, 0.3, 0.4, 0.1)] * 8)
+
+    with pytest.raises(ValueError, match="no decision for 29/04/2032. .* Dates without one: 1 of 9"):
+        osem.main.main()
+
+
+def _keep_rows(tmp_path: Path, file_name: str, *asset_ids: str) -> None:
+    portfolio = tmp_path / FIXTURE_INPUT / file_name
+    header, *rows = portfolio.read_text(encoding="utf-8-sig").splitlines()
+    kept = [row for row in rows if row.split(",")[0] in asset_ids]
+    portfolio.write_text("\n".join([header, *kept]) + "\n", encoding="utf-8")
+
+
+def test_main_limits_an_asset_class_to_what_its_sector_can_hold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    _keep_rows(tmp_path, "Corporate_Bond_Portfolio.csv", "FR001400DNF5")  # In Industrials
+    _write_bands(tmp_path, ["Sector,Industrials,0.00,0.15"])
+    _follow_mixes(tmp_path, [(0.2, 0.3, 0.4, 0.1)] * 9)
+
+    osem.main.main()
+
+    # The other 15 points of corporate bonds move to the other three asset classes, 5 points each
+    results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
+    weights = _asset_class_weights(results)
+    assert weights.iloc[1:10].to_numpy() == pytest.approx(np.array([(0.25, 0.15, 0.45, 0.15)] * 9), abs=1e-9)
+    assert (results["Allocation bands breached"].iloc[1:] == 0).all()
+
+
+def test_main_keeps_the_bands_when_the_mix_cannot_be_reached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    # Corporate bonds and indices are only in Industrials, which has room for one of them but not for both
+    _keep_rows(tmp_path, "Corporate_Bond_Portfolio.csv", "FR001400DNF5")
+    _keep_rows(tmp_path, "Index_Portfolio.csv", "XXIX00000011")
+    _write_bands(tmp_path, ["Sector,Industrials,0.00,0.15"])
+    osem.main.main()
+    without_manager = (tmp_path / "Output" / "Results.csv").read_bytes()
+
+    _follow_mixes(tmp_path, [(0.3, 0.1, 0.5, 0.1)] * 9)
+    osem.main.main()
+
+    assert (tmp_path / "Output" / "Results.csv").read_bytes() == without_manager
+    data = _report_data((tmp_path / "Output" / "Report.html").read_text(encoding="utf-8"))
+    assert not any(decision["reached"] for decision in data["decisions"])
+    assert data["bands"][0]["breach_years"] == []
+    assert all(check["passed"] for check in data["checks"])
+
+
+def test_main_leaves_out_an_asset_class_that_cannot_be_bought(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    _keep_rows(tmp_path, "Index_Portfolio.csv")  # None of them
+    _follow_mixes(tmp_path, [(0.2, 0.3, 0.38, 0.12)] * 9)
+
+    osem.main.main()
+
+    # The 12% in indices moves to the other three asset classes, 4 points each
+    weights = _asset_class_weights(pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0))
+    assert weights.iloc[1:10].to_numpy() == pytest.approx(np.array([(0.24, 0.34, 0.42, 0.0)] * 9), abs=1e-9)
+
+
+# ---------- an LLM is the manager ----------
+
+def _let_an_llm_decide(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mixes: Sequence[Sequence[float]]) -> List[ManagerSummary]:
+    """
+    Set up a run with an LLM as the manager. A stand-in for the server of Anthropic answers with
+    these mixes in percent, one a year, and rejects every call after them. Gives the list that
+    collects the summaries that the manager is asked with.
+    """
+    pytest.importorskip("anthropic")  # Comes with the extras "llm" and "dev" of pyproject.toml
+    import anthropic
+    import httpx2
+
+    import osem.LLMManagerClass
+
+    summaries: List[ManagerSummary] = []
+    decide = osem.LLMManagerClass.LLMManager.decide
+
+    def recorded(manager: osem.LLMManagerClass.LLMManager, summary: ManagerSummary) -> ManagerDecision:
+        summaries.append(summary)
+        return decide(manager, summary)
+
+    def server(request: httpx2.Request) -> httpx2.Response:
+        if len(summaries) > len(mixes):
+            error = {"type": "authentication_error", "message": "invalid x-api-key"}
+            return httpx2.Response(401, json={"type": "error", "error": error})
+        names = ("equities", "corporate_bonds", "government_bonds", "indices")
+        answer = {**dict(zip(names, mixes[len(summaries) - 1])), "reason": f"Reason {len(summaries)}: ve\u010d tveganja"}
+        return httpx2.Response(200, json={
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-6",
+            "content": [{"type": "text", "text": json.dumps(answer)}], "stop_reason": "end_turn", "stop_sequence": None,
+            "usage": {"input_tokens": 1000, "output_tokens": 500},
+        })
+
+    http_client = anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(server))
+    client = anthropic.Anthropic(api_key="stand-in", http_client=http_client)
+    monkeypatch.setattr(osem.LLMManagerClass.LLMManager, "decide", recorded)
+    monkeypatch.setattr(osem.LLMManagerClass, "sign_in", lambda: client)
+    _set_manager_mode(tmp_path, "llm")
+    return summaries
+
+
+@pytest.mark.parametrize("mode", ["cashflow", "unit_linked"])
+def test_main_asks_the_llm_on_every_date_but_the_last(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    _set_up_run(tmp_path, monkeypatch, mode)
+    _write_bands(tmp_path, ["Asset_Class,Equity,0.10,0.20", "Asset_Class,Government_Bond,0.30,0.50"])
+    # As in test_main_trades_to_the_mix_of_the_manager, in percent
+    asked = [(15, 30, 40, 15), (50, 5, 30, 15), (10, 45, 35, 10)] * 3
+    used = np.array([(0.15, 0.30, 0.40, 0.15), (0.20, 0.15, 0.40, 0.25), (0.10, 0.45, 0.35, 0.10)] * 3)
+    summaries = _let_an_llm_decide(tmp_path, monkeypatch, asked)
+
+    osem.main.main()
+
+    assert [summary.summary_date for summary in summaries] == [date(year, 4, 29) for year in range(2024, 2033)]
+    results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
+    weights = _asset_class_weights(results)
+    assert weights.iloc[1:10].to_numpy() == pytest.approx(used, abs=1e-9)
+    decisions = pd.read_csv(tmp_path / "Output" / "Manager_Decisions.csv", encoding="utf-8-sig")
+    assert decisions[[asset_class.value for asset_class in AssetClass]].to_numpy() == pytest.approx(np.array(asked) / 100)
+    assert decisions["Reason"].tolist() == [f"Reason {year}: ve\u010d tveganja" for year in range(1, 10)]
+    data = _report_data((tmp_path / "Output" / "Report.html").read_text(encoding="utf-8"))
+    assert [decision["reason"] for decision in data["decisions"]] == decisions["Reason"].tolist()
+    assert all(check["passed"] for check in data["checks"])
+
+    # The manager is told what the results show for that date
+    curve = import_SWEiopa(str(FIXTURE / "Input" / "Param_no_VA.csv"), str(FIXTURE / "Input" / "Curves_no_VA.csv"), "Slovenia")[1]
+    rates = [0.0, *curve.tolist()]  # By maturity in years, so that rates[1] is the 1-year rate
+    for year, summary in enumerate(summaries, start=1):
+        row = results.iloc[year]
+        assert summary.assets == pytest.approx(row["End market value"] + row["End cash"])
+        assert summary.cash_invested == pytest.approx(row["Cash before trade"])
+        liability = "Remaining liability payments" if mode == "cashflow" else "UL reserve"
+        assert summary.liability_value == pytest.approx(row[liability])
+        # The 10-year yield in this year that follows from the curve at the start
+        growth = (1 + rates[year + 10]) ** (year + 10) / (1 + rates[year]) ** year
+        assert summary.risk_free_yield == pytest.approx(growth ** 0.1 - 1, abs=1e-9)
+        assert summary.new_bond_spread is None  # The new bond files of the fixture hold only a header
+        # The returns of the asset classes, weighted as at the start of the year, give the return of all assets
+        returns = [summary.returns[summary.summary_date][asset_class] or 0.0 for asset_class in AssetClass]
+        assert float(weights.iloc[year - 1].to_numpy() @ returns) == pytest.approx(row["Portfolio return"])
+        # The past years and the decisions so far, but none of what comes later
+        assert len(summary.returns) == year
+        assert [decision.decision_date for decision, _ in summary.decisions] == list(summary.returns)[:-1]
+        assert math.fsum(summary.weights.values()) == pytest.approx(1.0)
+
+    # The saved decisions give the same run again, without the LLM
+    saved = {name: (tmp_path / "Output" / name).read_bytes() for name in ("Results.csv", "Manager_Decisions.csv")}
+    shutil.copy(tmp_path / "Output" / "Manager_Decisions.csv", tmp_path / FIXTURE_INPUT)
+    _set_manager_mode(tmp_path, "replay")
+    _take_away_the_llm(tmp_path, monkeypatch)
+    osem.main.main()
+    assert {name: (tmp_path / "Output" / name).read_bytes() for name in saved} == saved
+
+
+def test_main_keeps_the_earlier_years_when_the_llm_cannot_be_asked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "unit_linked")
+    summaries = _let_an_llm_decide(tmp_path, monkeypatch, [(20, 30, 40, 10)] * 2)  # Not enough for the third call
+    names = ("Results.csv", "New_Bonds.csv", "Manager_Decisions.csv")
+    for name in names:
+        (tmp_path / "Output" / name).write_text("left over from an earlier run", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="no decision on 2026-04-29. .*invalid x-api-key.* the periods up to 2025-04-29"):
+        osem.main.main()
+
+    assert len(summaries) == 3
+    results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
+    assert results.index.tolist() == ["2023-04-29", "2024-04-29", "2025-04-29"]
+    assert results["End market value"].notna().all()
+    decisions = pd.read_csv(tmp_path / "Output" / "Manager_Decisions.csv", encoding="utf-8-sig")
+    assert decisions["Date"].tolist() == ["29/04/2024", "29/04/2025"]
+    assert pd.read_csv(tmp_path / "Output" / "New_Bonds.csv").columns[0] == "Asset_ID"
+    assert sorted(path.name for path in (tmp_path / "Output").iterdir()) == sorted(names)
+
+
+def test_main_says_how_to_install_the_package_of_the_llm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    _set_manager_mode(tmp_path, "llm")
+    _take_away_the_llm(tmp_path, monkeypatch)
+
+    with pytest.raises(ImportError, match=r"needs the anthropic package. .*pip install -e \"\.\[llm\]\""):
+        osem.main.main()
+
+
+def test_main_rejects_an_unknown_manager_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    _set_manager_mode(tmp_path, "human")
+
+    with pytest.raises(ValueError, match="manager_mode must be 'rule', 'llm' or 'replay'"):
+        osem.main.main()

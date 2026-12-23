@@ -38,6 +38,18 @@ def test_log_file_is_written_to_the_logs_folder(tmp_path: Path, monkeypatch:pyte
     assert not (tmp_path / "Test.log").exists()
 
 
+def test_every_letter_can_be_logged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_logger_name: str) -> None:
+    # With the default encoding of Windows these would be lost
+    monkeypatch.chdir(tmp_path)
+
+    logger = get_file_logger(fresh_logger_name, "Test.log")
+    logger.info("Delnice \u2265 25%, ve\u010d tveganja")
+    for handler in logger.handlers:
+        handler.flush()
+
+    assert "Delnice \u2265 25%, ve\u010d tveganja" in (tmp_path / "Logs" / "Test.log").read_text(encoding="utf-8")
+
+
 def test_existing_logs_folder_is_reused(tmp_path: Path, monkeypatch:pytest.MonkeyPatch, fresh_logger_name: str)->None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "Logs").mkdir()

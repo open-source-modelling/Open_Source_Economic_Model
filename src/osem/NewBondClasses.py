@@ -115,6 +115,23 @@ class NewBondAssumptions:
             shares[(AssetClass.GOVERNMENT_BOND, Sector.GOVERNMENT)] = 1.0
         return shares
 
+    def average_corporate_spread(self) -> Optional[float]:
+        """
+        Average the spreads of new corporate bonds over their sectors, weighted by corporate_shares.
+
+        Parameters
+        ----------
+        self: NewBondAssumptions
+
+        Returns
+        -------
+        Optional[float]
+            The average z-spread; None if no new corporate bonds are bought
+        """
+        if not self.corporate_spreads:
+            return None
+        return sum(self.corporate_shares[sector] * spread for sector, spread in self.corporate_spreads.items())
+
 
 def starting_value_and_spread(
     asset_ids: List[str], zspreads: pd.Series, market_values: pd.Series, description: str

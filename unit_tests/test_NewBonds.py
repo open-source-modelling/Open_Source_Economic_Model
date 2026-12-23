@@ -384,6 +384,15 @@ def test_issuable_shares() -> None:
     assert NewBondAssumptions({}, {}, None).issuable_shares() == {}
 
 
+def test_average_corporate_spread() -> None:
+    shares = {Sector.FINANCIALS: 0.75, Sector.ENERGY: 0.25}
+    spreads = {Sector.FINANCIALS: 0.004, Sector.ENERGY: 0.008}
+
+    assert NewBondAssumptions(spreads, shares, 0.0).average_corporate_spread() == pytest.approx(0.005)
+    # Without new corporate bonds there is no spread, which is not the same as a spread of 0
+    assert NewBondAssumptions({}, {}, 0.0).average_corporate_spread() is None
+
+
 # -------- Creating the bond --------
 
 FINANCIALS_TERMS = NewCorporateBondTerms(Sector.FINANCIALS, 10, Frequency.ANNUAL)

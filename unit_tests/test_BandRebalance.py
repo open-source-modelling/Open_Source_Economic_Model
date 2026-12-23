@@ -1,4 +1,7 @@
-"""Tests for nearest_banded_values, rebalance_to_bands, asset_class_market_values and allocation_band_breaches."""
+"""
+Tests for nearest_banded_values, rebalance_to_bands, rebalance_to_mix, asset_class_market_values,
+cell_market_values, tradable_cells and allocation_band_breaches.
+"""
 from datetime import date
 
 import numpy as np
@@ -12,10 +15,13 @@ from osem.MainLoop import (
     Holdings,
     allocation_band_breaches,
     asset_class_market_values,
+    cell_market_values,
     nearest_banded_values,
     portfolio_market_value,
     rebalance_to_bands,
+    rebalance_to_mix,
     sector_market_values,
+    tradable_cells,
 )
 from osem.SectorClass import Sector
 
@@ -60,6 +66,30 @@ def test_asset_class_market_values(portfolio: tuple[list[Holdings], dict[str, As
         AssetClass.CORPORATE_BOND: 100.0,
         AssetClass.GOVERNMENT_BOND: 200.0,
         AssetClass.TOTAL_RETURN_INDEX: 0.0,
+    }
+
+
+def test_cells_are_tradable_if_they_are_held_or_new_bonds_can_be_issued(
+    portfolio: tuple[list[Holdings], dict[str, AssetClass], dict[str, Sector]]
+) -> None:
+    holdings, classes, sectors = portfolio
+    holdings[1].units.loc["CORP_IND", T0] = 0.0  # Matured
+    sectors["EQ_TECH"] = Sector.FINANCIALS  # Two equities in one cell
+
+    assert cell_market_values(holdings, classes, sectors, T0) == {
+        (AssetClass.EQUITY, Sector.FINANCIALS): 600.0,
+        (AssetClass.EQUITY, Sector.INDUSTRIALS): 100.0,
+        (AssetClass.GOVERNMENT_BOND, Sector.GOVERNMENT): 200.0,
+        (AssetClass.CORPORATE_BOND, Sector.INDUSTRIALS): 0.0,
+        (AssetClass.CORPORATE_BOND, Sector.FINANCIALS): 50.0,
+    }
+    new_bonds = (AssetClass.CORPORATE_BOND, Sector.ENERGY)
+    assert tradable_cells(holdings, classes, sectors, {new_bonds: 1.0}, T0) == {
+        (AssetClass.EQUITY, Sector.FINANCIALS),
+        (AssetClass.EQUITY, Sector.INDUSTRIALS),
+        (AssetClass.GOVERNMENT_BOND, Sector.GOVERNMENT),
+        (AssetClass.CORPORATE_BOND, Sector.FINANCIALS),
+        new_bonds,
     }
 
 
@@ -417,3 +447,85 @@ def test_purchases_of_adds_up_the_sectors_of_one_asset_class() -> None:
     assert result.purchases_of(AssetClass.CORPORATE_BOND) == 7.0
     assert result.purchases_of(AssetClass.GOVERNMENT_BOND) == 5.0
     assert result.purchases_of(AssetClass.EQUITY) == 0.0
+
+
+def _mix(equity: float, corporate_bond: float, government_bond: float) -> dict[AssetClass, float]:
+    return dict(zip(AssetClass, (equity, corporate_bond, government_bond, 0.0)))
+
+
+def test_the_mix_of_a_manager_is_reached_inside_the_sector_bands(
+    portfolio: tuple[list[Holdings], dict[str, AssetClass], dict[str, Sector]]
+) -> None:
+    holdings, classes, sectors = portfolio
+    before: list[pd.DataFrame] = [h.units.copy() for h in holdings]
+    bank = _bank()
+    bands = AllocationBands([AllocationBand(Sector.FINANCIALS, 0.0, 0.25), AllocationBand(AssetClass.EQUITY, 0.0, 0.6)])
+
+    result, reached = rebalance_to_mix(T0, bank, holdings, classes, sectors, bands, _mix(0.5, 0.2, 0.3))
+
+    assert reached and result.breaches == []
+    after = [Holdings(h.price, units) for h, units in zip(holdings, result.units)]
+    assert asset_class_market_values(after, classes, T0) == pytest.approx({
+        AssetClass.EQUITY: 500.0,
+        AssetClass.CORPORATE_BOND: 200.0,
+        AssetClass.GOVERNMENT_BOND: 300.0,
+        AssetClass.TOTAL_RETURN_INDEX: 0.0,
+    })
+    assert sector_market_values(after, sectors, T0)[Sector.FINANCIALS] == pytest.approx(250.0)
+    assert result.sales == pytest.approx(200.0)
+    # The answer is in new tables
+    for units, old in zip([h.units for h in holdings], before):
+        pd.testing.assert_frame_equal(units, old)
+    pd.testing.assert_frame_equal(bank, _bank())
+
+
+def test_the_bands_come_first_when_a_sector_has_no_room_for_the_mix(
+    portfolio: tuple[list[Holdings], dict[str, AssetClass], dict[str, Sector]]
+) -> None:
+    # Equities and corporate bonds are both only in Industrials, which can be at most 60%. Each of
+    # them could have 40%, but not both
+    holdings, classes, sectors = portfolio
+    sectors.update({asset_id: Sector.INDUSTRIALS for asset_id in classes if asset_id != "GOV"})
+    before: list[pd.DataFrame] = [h.units.copy() for h in holdings]
+    bands = AllocationBands([AllocationBand(Sector.INDUSTRIALS, 0.0, 0.6)])
+
+    result, reached = rebalance_to_mix(T0, _bank(), holdings, classes, sectors, bands, _mix(0.4, 0.4, 0.2))
+
+    assert not reached and result.breaches == []
+    for units, old in zip([h.units for h in holdings], before):
+        pd.testing.assert_frame_equal(units, old)
+    # The same trades as without a manager
+    without_manager = rebalance_to_bands(T0, _bank(), holdings, classes, sectors, bands)
+    assert result.sales == without_manager.sales > 0
+    for units, expected in zip(result.units, without_manager.units):
+        pd.testing.assert_frame_equal(units, expected)
+
+
+def test_a_mix_is_reached_although_a_band_cannot_be_met(
+    portfolio: tuple[list[Holdings], dict[str, AssetClass], dict[str, Sector]]
+) -> None:
+    # Nothing is held in Energy, with or without a manager
+    holdings, classes, sectors = portfolio
+    energy_band = AllocationBand(Sector.ENERGY, 0.05, 1.0)
+
+    result, reached = rebalance_to_mix(
+        T0, _bank(), holdings, classes, sectors, AllocationBands([energy_band]), _mix(0.5, 0.2, 0.3)
+    )
+
+    assert reached and result.breaches == [energy_band]
+
+
+def test_the_mix_can_need_newly_issued_bonds(
+    portfolio: tuple[list[Holdings], dict[str, AssetClass], dict[str, Sector]]
+) -> None:
+    holdings, classes, sectors = portfolio
+    holdings[1].units.loc[["CORP_IND", "CORP_FIN"], T0] = 0.0  # Matured
+    cell = (AssetClass.CORPORATE_BOND, Sector.ENERGY)
+
+    result, reached = rebalance_to_mix(
+        T0, _bank(), holdings, classes, sectors, AllocationBands(), _mix(0.5, 0.2, 0.3), issuable_shares={cell: 1.0}
+    )
+
+    # 20% of the 900 that is left
+    assert reached and result.breaches == []
+    assert result.purchases == {cell: pytest.approx(180.0)}

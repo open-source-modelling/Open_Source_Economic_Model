@@ -64,8 +64,10 @@ def test_get_settings_liability_mode_present(tmp_path: Path) -> None:
         "Modelling_Date,29/04/2023\n"
         "liability_mode,unit_linked\n"
         "random_seed,7\n"
+        "manager_mode,replay\n"
     )
     settings = get_settings(str(params_file))
     assert settings.liability_mode == "unit_linked"
     assert settings.random_seed == 7
+    assert settings.manager_mode == "replay"
 

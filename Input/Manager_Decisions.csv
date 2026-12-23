@@ -1,0 +1,30 @@
+Date,Equity,Corporate_Bond,Government_Bond,Total_Return_Index,Reason
+30/09/2027,0.15,0.19,0.61,0.05,I start close to the current mix.
+30/09/2028,0.16,0.19,0.60,0.05,A small step towards equities.
+30/09/2029,0.18,0.18,0.58,0.06,"Equities had two good years, so I add a little more."
+30/09/2030,0.20,0.17,0.56,0.07,Another step in the same direction.
+30/09/2031,0.22,0.16,0.54,0.08,Equities still earn more than bonds.
+30/09/2032,0.35,0.15,0.45,0.05,I want much more in equities now.
+30/09/2033,0.25,0.15,0.50,0.10,I keep equities at the highest weight that is allowed.
+30/09/2034,0.25,0.15,0.50,0.10,No change.
+30/09/2035,0.22,0.16,0.53,0.09,I take some profit and move it to bonds.
+30/09/2036,0.20,0.18,0.54,0.08,A bit more caution after the good years.
+30/09/2037,0.18,0.20,0.55,0.07,"Corporate bonds earn more than government bonds, so I add to them."
+30/09/2038,0.18,0.22,0.53,0.07,The same step again.
+30/09/2039,0.18,0.24,0.51,0.07,The same step again.
+30/09/2040,0.18,0.25,0.50,0.07,"Corporate bonds are now a quarter of the fund, which is enough."
+30/09/2041,0.18,0.25,0.50,0.07,No change.
+30/09/2042,0.18,0.22,0.53,0.07,"The last corporate bonds of the start are repaid, and I replace only some of them."
+30/09/2043,0.18,0.20,0.55,0.07,A little less in corporate bonds again.
+30/09/2044,0.20,0.20,0.53,0.07,I start to buy equities again.
+30/09/2045,0.22,0.20,0.51,0.07,Another step into equities.
+30/09/2046,0.22,0.20,0.51,0.07,No change.
+30/09/2047,0.20,0.20,0.53,0.07,I start to lower the risk.
+30/09/2048,0.15,0.20,0.60,0.05,I move a large part of the equities to government bonds.
+30/09/2049,0.12,0.20,0.63,0.05,Another step towards government bonds.
+30/09/2050,0.10,0.20,0.65,0.05,This is as careful as I want to be.
+30/09/2051,0.10,0.20,0.65,0.05,No change.
+30/09/2052,0.12,0.20,0.63,0.05,I slowly add equities again.
+30/09/2053,0.14,0.20,0.61,0.05,Another small step into equities.
+30/09/2054,0.15,0.19,0.61,0.05,I am back at the mix of the first year.
+30/09/2055,0.15,0.19,0.61,0.05,No change.

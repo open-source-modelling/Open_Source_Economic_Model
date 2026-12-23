@@ -15,8 +15,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Only needed when manager_mode is "llm": the calls to the LLM that plays the investment manager
+llm = [
+    "anthropic>=2.25,<3",
+    "pydantic>=2.0,<3",
+]
 dev = [
     "pytest>=7.0",
+    "osem[llm]",
 ]
 
 [project.scripts]

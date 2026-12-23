@@ -5,15 +5,16 @@ import datetime
 import math
 import datetime as dt
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, cast
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, cast
 from dateutil.relativedelta import relativedelta
 from osem.AllocationClasses import AllocationBand, AllocationBands, AllocationCell, AllocationGroup, AssetClass
 from osem.BondClasses import BondPortfolio, FixedCouponBond, bonds_by_asset_id
 from osem.SectorClass import Sector
 from osem.SocietyClass import Society
 from osem.LiabilityClasses import Liability
+from osem.ManagerClass import AssetMix, AssetReturns, bands_at_mix
 from osem.UnitLinkedClasses import PolicyExit, UnitLinkedFund, UnitLinkedPolicy, UnitLinkedPortfolio
 
 def running_total(values: pd.Series) -> float:
@@ -606,7 +607,7 @@ on 200 million. Leaving one out in every sector still keeps every weight within 
 @dataclass(frozen=True)
 class BandRebalance:
     """
-    What rebalance_to_bands did on one date.
+    What rebalance_to_bands or rebalance_to_mix did on one date.
 
     Parameters
     ----------
@@ -616,8 +617,8 @@ class BandRebalance:
         The bank account. The rebalancing is cash-neutral, so it changed only by float rounding
         and by the money for the purchases, which waits there until add_new_bonds spends it.
     sales : float
-        Market value sold to bring the weights back inside their bands; the same amount was
-        bought, apart from float rounding. 0.0 if no band was breached.
+        Market value sold to bring the weights back inside their bands, or to the mix; the same
+        amount was bought, apart from float rounding. 0.0 if no band was breached.
     purchases : Dict[AllocationCell, float]
         The amounts still to be spent on newly issued bonds, by asset class and sector. Empty if
         no band was breached or no bonds can be issued.
@@ -862,13 +863,7 @@ def rebalance_to_bands(
     if not breaches:
         return unchanged
 
-    # The market value of each cell, in the order the cells are first met
-    cell_values: Dict[AllocationCell, float] = {}
-    for asset_class in asset_classes:
-        position_value = asset_class.units[current_date] * asset_class.price[current_date]
-        for asset_id in cast(List[str], asset_class.units.index.tolist()):
-            cell = (position_asset_classes[asset_id], asset_sectors[asset_id])
-            cell_values[cell] = cell_values.get(cell, 0.0) + float(position_value.loc[asset_id])
+    cell_values = cell_market_values(asset_classes, position_asset_classes, asset_sectors, current_date)
     total_market_value = portfolio_market_value(asset_classes, current_date)
 
     # What each cell counts for when trades are shared out: its value, but where new bonds can be
@@ -939,6 +934,143 @@ def rebalance_to_bands(
     )
 
 
+def rebalance_to_mix(
+    current_date: dt.date,
+    bank_account: pd.DataFrame,
+    asset_classes: Sequence[Holdings],
+    position_asset_classes: Dict[str, AssetClass],
+    asset_sectors: Dict[str, Sector],
+    bands: AllocationBands,
+    mix: AssetMix,
+    issuable_shares: Optional[Dict[AllocationCell, float]] = None,
+) -> tuple[BandRebalance, bool]:
+    """
+    Bring every asset class to its weight in the mix that an investment manager chose, and every
+    sector back inside its band. rebalance_to_bands does the trades, to bands that have the
+    weights of the mix as both minimum and maximum.
+
+    A mix from closest_mix can nearly always be reached. An exception is when two asset classes
+    are only in one sector, and the band of that sector has no room for both weights. The sector
+    band then comes first: the portfolio is only brought back inside the strategic bands, as in a
+    run without a manager.
+
+    Parameters
+    ----------
+    current_date : date
+        The modelling date for this step.
+    bank_account : DataFrame
+        Cash balance at each modelling date (single row). It is not changed.
+    asset_classes : Sequence[Holdings]
+        The price and units tables of each asset class that is held, as for trade(). They are not
+        changed.
+    position_asset_classes : Dict[str, AssetClass]
+        The AssetClass of every position, keyed by asset_id.
+    asset_sectors : Dict[str, Sector]
+        The Sector of every position, keyed by asset_id.
+    bands : AllocationBands
+        The strategic allocation bands of the run.
+    mix : AssetMix
+        The weight of every asset class, from closest_mix.
+    issuable_shares : Dict[AllocationCell, float], optional
+        The cells in which newly issued bonds can be bought, as for rebalance_to_bands.
+
+    Returns
+    -------
+    tuple[BandRebalance, bool]
+        As for rebalance_to_bands, but in new tables and with the strategic bands that are still
+        breached, and whether the mix was reached.
+    """
+    def rebalance_copies(target_bands: AllocationBands) -> BandRebalance:
+        return rebalance_to_bands(
+            current_date=current_date,
+            bank_account=bank_account.copy(),
+            asset_classes=[Holdings(asset_class.price, asset_class.units.copy()) for asset_class in asset_classes],
+            position_asset_classes=position_asset_classes,
+            asset_sectors=asset_sectors,
+            bands=target_bands,
+            issuable_shares=issuable_shares,
+        )
+
+    rebalance = rebalance_copies(bands_at_mix(mix, bands))
+    if any(isinstance(band.group, AssetClass) for band in rebalance.breaches):
+        return rebalance_copies(bands), False
+    changed = [Holdings(asset_class.price, units) for asset_class, units in zip(asset_classes, rebalance.units)]
+    breaches = allocation_band_breaches(
+        changed, position_asset_classes, asset_sectors, bands, current_date, rebalance.purchases
+    )
+    return replace(rebalance, breaches=breaches), True
+
+
+def cell_market_values(
+    asset_classes: Sequence[Holdings],
+    position_asset_classes: Dict[str, AssetClass],
+    asset_sectors: Dict[str, Sector],
+    as_of: dt.date,
+) -> Dict[AllocationCell, float]:
+    """
+    Calculate the market value of each cell at a given date: of all positions in one asset class
+    and one sector, such as the corporate bonds in Financials.
+
+    Parameters
+    ----------
+    asset_classes : Sequence[Holdings]
+        The price and units tables of each asset class in the portfolio.
+    position_asset_classes : Dict[str, AssetClass]
+        The AssetClass of every position, keyed by asset_id.
+    asset_sectors : Dict[str, Sector]
+        The Sector of every position, keyed by asset_id.
+    as_of : dt.date
+        Valuation date (column name in the price and units DataFrames).
+
+    Returns
+    -------
+    Dict[AllocationCell, float]
+        The market value of each cell that has a position, in the order the cells are first met.
+        0.0 if every position in it was sold or repaid.
+    """
+    values: Dict[AllocationCell, float] = {}
+    for asset_class in asset_classes:
+        position_value = asset_class.units[as_of] * asset_class.price[as_of]
+        for asset_id in cast(List[str], asset_class.units.index.tolist()):
+            cell = (position_asset_classes[asset_id], asset_sectors[asset_id])
+            values[cell] = values.get(cell, 0.0) + float(position_value.loc[asset_id])
+    return values
+
+
+def tradable_cells(
+    asset_classes: Sequence[Holdings],
+    position_asset_classes: Dict[str, AssetClass],
+    asset_sectors: Dict[str, Sector],
+    issuable_shares: Dict[AllocationCell, float],
+    as_of: dt.date,
+) -> Set[AllocationCell]:
+    """
+    Find the cells that can be bought at a given date. Trading only scales the positions that are
+    held, so a cell in which nothing is held can only be bought if new bonds can be issued in it.
+
+    Parameters
+    ----------
+    asset_classes : Sequence[Holdings]
+        The price and units tables of each asset class in the portfolio.
+    position_asset_classes : Dict[str, AssetClass]
+        The AssetClass of every position, keyed by asset_id.
+    asset_sectors : Dict[str, Sector]
+        The Sector of every position, keyed by asset_id.
+    issuable_shares : Dict[AllocationCell, float]
+        The cells in which newly issued bonds can be bought, such as
+        NewBondAssumptions.issuable_shares().
+    as_of : dt.date
+        Valuation date (column name in the price and units DataFrames).
+
+    Returns
+    -------
+    Set[AllocationCell]
+        The cells that are held or in which new bonds can be issued.
+    """
+    values = cell_market_values(asset_classes, position_asset_classes, asset_sectors, as_of)
+    return {cell for cell, value in values.items() if value > 0} | set(issuable_shares)
+
+
 def asset_class_market_values(
     asset_classes: Sequence[Holdings], position_asset_classes: Dict[str, AssetClass], as_of: dt.date
 ) -> Dict[AssetClass, float]:
@@ -977,6 +1109,56 @@ def asset_class_market_values(
             if group_ids:
                 values[group] += holdings_market_value(holdings.price.loc[group_ids], holdings.units.loc[group_ids], as_of)
     return values
+
+
+def asset_class_returns(
+    asset_classes: Sequence[Holdings],
+    cash_flows: Sequence[Sequence[pd.DataFrame]],
+    position_asset_classes: Dict[str, AssetClass],
+    previous_date: dt.date,
+    current_date: dt.date,
+) -> AssetReturns:
+    """
+    Calculate the total return of each AssetClass over one period, as portfolio_total_return does
+    for the whole portfolio: the change in market value plus the cash that the assets paid out.
+
+    Must be called before the trades at current_date, while the units are still those that were
+    held during the period.
+
+    Parameters
+    ----------
+    asset_classes : Sequence[Holdings]
+        The price and units tables of each asset class in the portfolio.
+    cash_flows : Sequence[Sequence[pd.DataFrame]]
+        For each entry of asset_classes, the tables with the cash flows of one unit (rows =
+        asset_id, columns = dates), such as the coupons and the notionals of the bonds. Their
+        columns up to current_date are the flows of this period, so they are the tables from
+        before process_expired_cf.
+    position_asset_classes : Dict[str, AssetClass]
+        The AssetClass of every position, keyed by asset_id.
+    previous_date : dt.date
+        Start of the period.
+    current_date : dt.date
+        End of the period.
+
+    Returns
+    -------
+    AssetReturns
+        The return of each AssetClass, in reporting order; None for one that was not held.
+    """
+    income: Dict[AssetClass, float] = {group: 0.0 for group in AssetClass}
+    for holdings, tables in zip(asset_classes, cash_flows):
+        for table in tables:
+            for paid_on in calculate_expired_dates(cast(List[dt.date], table.columns.tolist()), current_date):
+                paid = holdings.units[current_date] * table[paid_on]
+                for asset_id, amount in zip(cast(List[str], paid.index.tolist()), cast(List[float], paid.tolist())):
+                    income[position_asset_classes[asset_id]] += amount
+    start = asset_class_market_values(asset_classes, position_asset_classes, previous_date)
+    end = asset_class_market_values(asset_classes, position_asset_classes, current_date)
+    return {
+        group: portfolio_total_return(start[group], end[group], income[group]) if start[group] > 0 else None
+        for group in AssetClass
+    }
 
 
 def allocation_band_breaches(

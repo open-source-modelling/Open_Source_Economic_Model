@@ -15,6 +15,7 @@ from osem.EquityClasses import EquityShare
 from osem.IndexClasses import TotalReturnIndex
 from osem.NewBondClasses import NewCorporateBondTerms, NewGovernmentBondTerms
 from osem.LiabilityClasses import Liability, NewBusinessCashFlow
+from osem.ManagerClass import ManagerDecision, ManagerSettings
 from osem.ConfigurationClass import Configuration
 from osem.UnitLinkedClasses import NewBusinessPolicy, UnitLinkedPolicy, UnitLinkedFund
 
@@ -84,6 +85,9 @@ def get_configuration(ini_file: str, op_sys: Any = os, config_parser: Optional[c
         configuration.input_allocation_bands = op_sys.path.join(input_path, inp["allocation_bands"])
         configuration.input_new_corporate_bonds = op_sys.path.join(input_path, inp["new_corporate_bonds"])
         configuration.input_new_government_bonds = op_sys.path.join(input_path, inp["new_government_bonds"])
+        configuration.input_manager_settings = op_sys.path.join(input_path, inp["manager_settings"])
+        configuration.input_manager_character = op_sys.path.join(input_path, inp["manager_character"])
+        configuration.input_manager_decisions = op_sys.path.join(input_path, inp["manager_decisions"])
         configuration.input_cash_portfolio = op_sys.path.join(input_path, inp["cash"])
         configuration.input_equity_portfolio = op_sys.path.join(input_path, inp["equities"])
         configuration.input_param_no_VA = op_sys.path.join(input_path, inp["param_no_VA"])
@@ -593,6 +597,113 @@ def get_new_government_bonds(filename: str) -> Optional[NewGovernmentBondTerms]:
     return terms
 
 
+def get_manager_settings(settings_file: str, character_file: str) -> ManagerSettings:
+    """
+    Load the settings of the investment manager that an LLM plays. The settings file has one row,
+    in the columns Model (the name of a Claude model), Past_Years (how many earlier years of
+    returns the manager sees) and Past_Decisions (how many of its own last decisions it sees). The
+    character file is free text that says who the manager is.
+
+    Parameters
+    ----------
+    settings_file: string
+        Relative path to the csv file with the settings
+    character_file: string
+        Relative path to the text file with the character
+
+    Returns
+    -------
+    ManagerSettings
+        The settings and the character
+
+    Raises
+    ------
+    ValueError
+        If a column is missing, there is not exactly one row, or a value is empty, not a whole
+        number or not allowed (see ManagerSettings)
+    """
+    with open(settings_file, mode="r", encoding="utf-8-sig") as csv_file:
+        reader = csv.DictReader(csv_file)
+        check_columns(reader.fieldnames, ["Model", "Past_Years", "Past_Decisions"], settings_file)
+        rows = list(reader)
+    if len(rows) != 1:
+        raise ValueError(f"{settings_file} must have exactly one row, not {len(rows)}")
+    with open(character_file, mode="r", encoding="utf-8-sig") as text_file:
+        character = text_file.read().strip()
+    if not character:
+        raise ValueError(f"{character_file} is empty. It must say who the manager is")
+    try:
+        return ManagerSettings(
+            model=rows[0]["Model"].strip(),
+            past_years=int(rows[0]["Past_Years"]),
+            past_decisions=int(rows[0]["Past_Decisions"]),
+            character=character,
+        )
+    except (TypeError, ValueError) as error:  # A row that is cut short gives None, a TypeError
+        raise ValueError(f"{settings_file}: {error}") from None
+
+
+def get_manager_decisions(filename: str, decision_dates: Sequence[date]) -> Dict[date, ManagerDecision]:
+    """
+    Load the decisions that the manager takes in a replay run. Each row is the decision of one
+    date, in the columns Date (dd/mm/yyyy), one for the weight of each asset class (Equity,
+    Corporate_Bond, Government_Bond and Total_Return_Index, as a share: 0.25 means 25%) and
+    Reason (free text, can be empty).
+
+    Manager_Decisions.csv in the output folder has these columns too, so the decisions of an
+    earlier run can be copied to the input folder as they are. Its other columns, the weights that
+    were used, are not read: the run finds them again.
+
+    Parameters
+    ----------
+    filename: string
+        Relative path to the file with the manager's decisions
+    decision_dates: Sequence[date]
+        The dates on which the manager decides in this run
+
+    Returns
+    -------
+    Dict[date, ManagerDecision]
+        The decision of each date
+
+    Raises
+    ------
+    ValueError
+        If a column is missing, a date or a weight cannot be read, a weight is not from 0 to 1, a
+        date has more than one row, or the dates are not exactly those in decision_dates
+    """
+    decisions: Dict[date, ManagerDecision] = {}
+    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
+        reader = csv.DictReader(csv_file)
+        check_columns(reader.fieldnames, ["Date", *(asset_class.value for asset_class in AssetClass), "Reason"], filename)
+        for row_number, row in enumerate(reader, start=1):
+            try:
+                decision = ManagerDecision(
+                    decision_date=datetime.strptime(row["Date"], "%d/%m/%Y").date(),
+                    weights={asset_class: float(row[asset_class.value]) for asset_class in AssetClass},
+                    reason=(row["Reason"] or "").strip(),
+                )
+                if decision.decision_date in decisions:
+                    raise ValueError(f"{row['Date']} already has a decision")
+            except (TypeError, ValueError) as error:  # A row that is cut short gives None, a TypeError
+                raise ValueError(f"Row {row_number} of {filename}: {error}") from None
+            decisions[decision.decision_date] = decision
+
+    missing = [a_date for a_date in decision_dates if a_date not in decisions]
+    if missing:
+        raise ValueError(
+            f"{filename} has no decision for {missing[0]:%d/%m/%Y}. This run needs one for every projection "
+            f"date but the last. Dates without one: {len(missing)} of {len(decision_dates)}"
+        )
+    unused = [a_date for a_date in decisions if a_date not in decision_dates]
+    if unused:
+        raise ValueError(
+            f"{filename} has a decision for {unused[0]:%d/%m/%Y}, on which this run does not need one. It needs "
+            f"one for every projection date but the last. Rows for other dates: {len(unused)}"
+        )
+    return decisions
+
+
 def get_equity_share(filename: str) -> Iterator[EquityShare]:
     """
     Load an equity input file into an EquityShare class generator. Each Asset_ID must be unique.
@@ -764,7 +875,8 @@ def get_settings(filename: str) -> Settings:
                            tau=float(read_dict["Tau"]),
                            modelling_date=datetime.strptime(read_dict["Modelling_Date"], '%d/%m/%Y').date(),
                            liability_mode=read_dict["liability_mode"].strip(),
-                           random_seed=int(read_dict["random_seed"]))
+                           random_seed=int(read_dict["random_seed"]),
+                           manager_mode=read_dict["manager_mode"].strip())
 
         return setting
 
