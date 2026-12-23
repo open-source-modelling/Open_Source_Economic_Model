@@ -403,6 +403,14 @@ def test_render_report_is_self_contained(unit_linked_results:pd.DataFrame, polic
     assert _report_data(html)["years"] == [2023, 2024, 2025]
 
 
+def test_report_text_of_the_last_date_matches_what_trade_does(cashflow_results: pd.DataFrame) -> None:
+    # On the last date trade() leaves a surplus in cash, and nothing is sold because the run ends
+    html = render_report(build_report_data(cashflow_results, pd.DataFrame(), NO_BANDS))
+
+    assert "On the last date of the run <code>trade()</code> does not invest a surplus" in html
+    assert "every position is sold" not in html
+
+
 def test_render_report_rejects_nan()-> None:
     with pytest.raises(ValueError):
         render_report({"bad": float("nan")})

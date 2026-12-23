@@ -1,8 +1,9 @@
 """Shared per-module file-logger setup.
 
-`main.py`, `ReportClass.py`, `EquityClasses.py`, and `BondClasses.py` each
-want a logger writing to a `.log` file (`ALM.log`, `EquityClasses.log`,
-`BondClass.log`). Previously each module duplicated the same
+`main.py`, `ReportClass.py`, `EquityClasses.py`, `BondClasses.py`, and
+`IndexClasses.py` each want a logger writing to a `.log` file (`ALM.log`,
+`EquityClasses.log`, `BondClass.log`, `IndexClasses.log`; `main.py` and
+`ReportClass.py` share `ALM.log`). Previously each module duplicated the same
 getLogger/setLevel/Formatter/FileHandler boilerplate independently, with one
 copy carrying a formatter typo (`%(mesage)s`). This module centralizes that
 setup so there is one formatter to get right and one place to change it, and

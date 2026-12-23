@@ -5,7 +5,8 @@ class Sector(str, Enum):
     """
     The economic sector of an asset, such as Financials or Retail. Every equity, corporate bond,
     government bond and total return index has one, read from the Sector column of its input
-    file, so that allocation limits and trading rules can later be set per sector.
+    file. The strategic asset allocation bands can limit the weight of a sector, and newly issued
+    corporate bonds have their terms per sector.
 
     The value of each member is its spelling in the input files: the Sector column must hold one
     of these values exactly, such as Health Care. The members are listed in the order in which

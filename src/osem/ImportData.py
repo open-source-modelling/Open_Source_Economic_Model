@@ -105,7 +105,7 @@ def get_configuration(ini_file: str, op_sys: Any = os, config_parser: Optional[c
 
 def import_SWEiopa(param_file: str, curves_file: str, country: str) -> tuple[pd.Series, pd.Series, pd.Series, pd.Series]:
     """
-    Load the input files related to the risk free curve into an a list of liquid maturities, yields and the parameters related to the Smith&Wilson algorithm.
+    Load the input files related to the risk free curve into the liquid maturities, the yields and the parameters related to the Smith&Wilson algorithm.
 
     Parameters
     ----------
@@ -121,7 +121,7 @@ def import_SWEiopa(param_file: str, curves_file: str, country: str) -> tuple[pd.
     Returns
     -------
     tuple
-        Tuple with 4 Pandas dataframes. The list of liquid maturities, the yields at those maturities, the parameters and the calibration vector
+        Tuple with 4 Pandas Series: the liquid maturities, the yield for every maturity in curves_file, the parameters, and the calibration vector for the liquid maturities
     """
     
     param_raw = pd.read_csv(param_file, sep=",", index_col=0)
@@ -651,6 +651,11 @@ def get_cash(filename: str) -> Cash:
     -------
     Cash
         Returning a filled Cash class with the initial cash position
+
+    Raises
+    ------
+    ValueError
+        If the file has no data row
     """
 
     with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
@@ -865,6 +870,11 @@ def get_unit_linked_fund(filename: str) -> UnitLinkedFund:
     -------
     UnitLinkedFund
         Fund parameters from the first CSV data row
+
+    Raises
+    ------
+    ValueError
+        If the file has no data row
     """
 
     with open(filename, mode="r", encoding="utf-8-sig") as csv_file:

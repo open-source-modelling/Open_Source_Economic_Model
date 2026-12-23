@@ -60,8 +60,9 @@ def sum_series(values: pd.Series) -> float:
 
 def create_cashflow_dataframe(cf_dict: dict[str, dict[datetime.date, float]], unique_dates: list[datetime.date]) -> pd.DataFrame:
     """
-    Create a dataframe with dates as columns and equity shares as rows. If a cell has a non zero value, that
-    means that there is a cash flow from that particular share at that time.
+    Create a dataframe with dates as columns and assets as rows, for the dividends of equities or the
+    coupons or notionals of bonds. If a cell has a non zero value, that means that there is a cash flow
+    from one unit of that particular asset at that time.
 
     Parameters
     ----------
@@ -86,7 +87,7 @@ def create_cashflow_dataframe(cf_dict: dict[str, dict[datetime.date, float]], un
 
 def calculate_expired_dates(list_of_dates: list[datetime.date], deadline: dt.date) -> list[datetime.date]:
     """
-    Returns all dates before the deadline date.
+    Returns all dates on or before the deadline date.
 
     Parameters
     ----------
@@ -99,7 +100,7 @@ def calculate_expired_dates(list_of_dates: list[datetime.date], deadline: dt.dat
     Returns
     -------
     list[datetime.date]
-        List of dates that occur before the deadline date
+        List of dates that occur on or before the deadline date
     """
 
     return [a_date for a_date in list_of_dates if a_date <= deadline]
@@ -1570,7 +1571,9 @@ def process_unit_linked_period(
     :type proj_period: int
         Projection period index used with random_seed.
     :type rng: random.Random, optional
-        Optional override RNG (for unit tests).
+        Random number generator of the period. main.py passes new_business_rng for the policies sold
+        during the run. If None, a new one is seeded with random_seed + proj_period, which is the
+        sequence of the opening policies.
 
     Returns
     -------

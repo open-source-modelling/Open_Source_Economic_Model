@@ -124,7 +124,7 @@ def main() -> None:
     1. Carries forward units and cash from the previous date
     2. Credits expired asset cash flows to the bank account. In cashflow mode, also debits expired
        liabilities, and adds the premium and takes out the payment of new business
-    3. Grows equity prices, reprices bonds and calculates the period total return
+    3. Grows equity prices and index levels, reprices bonds and calculates the period total return
     4. In unit_linked mode, processes the policies in force and then adds the policies of the new
        business file, which are sold on every projection date
     5. Closes matured bonds, then trades proportionally to drive the bank account toward zero.
@@ -134,8 +134,8 @@ def main() -> None:
        new bond files have their terms, it buys newly issued bonds
 
     Results are written to Results.csv in the output folder set in ALM.ini, along with
-    New_Bonds.csv (the newly issued bonds that were bought), UL_Policy_History.csv in unit_linked
-    mode and the Report.html run report.
+    New_Bonds.csv (the newly issued bonds that were bought), Allocation_Bands.csv (the bands the
+    run used), UL_Policy_History.csv in unit_linked mode and the Report.html run report.
 
     Parameters
     ----------
@@ -149,6 +149,10 @@ def main() -> None:
     ------
     ValueError
         If there are more projection dates than projected curve years
+    RuntimeError
+        If the assets run out: every position is sold and the bank account is still overdrawn.
+        Results.csv and New_Bonds.csv then hold the periods up to that date, and the other files
+        are not written
     """
     #logging.basicConfig(filename="ALM.log", level=logging.DEBUG)
 
@@ -254,9 +258,6 @@ def main() -> None:
     new_corporate_terms = get_new_corporate_bonds(new_corporate_bonds_file)
     logger.info("Import terms of newly issued government bonds")
     new_government_terms = get_new_government_bonds(new_government_bonds_file)
-
-    # GENERATE ALL SYNTHETIC EQUITIES HERE
-    # synt_equity_portfolio
 
     logger.info("Create dictionary of cash flows and dates for equities")
     div_dict = eq_ptf.create_dividend_flows(modelling_date = settings.modelling_date, end_date = settings.end_date)
@@ -476,7 +477,7 @@ def main() -> None:
             [Holdings(eq_price_df, eq_units_df), Holdings(bd_price_df, bd_units_df), Holdings(ix_price_df, ix_units_df)],
             previous_date,
         )
-        # Total value of portfolio after growth
+        # Units held at the end of the last period, until this period's trades change them
         eq_units_df[current_date] = eq_units_df[previous_date]
         bd_units_df[current_date] = bd_units_df[previous_date]
         ix_units_df[current_date] = ix_units_df[previous_date]
@@ -515,7 +516,7 @@ def main() -> None:
         asset_income += cash
 
         if not use_unit_linked:
-            logger.info("Calculate expired liability flows, remove them from cash flows and add to bank account")
+            logger.info("Calculate expired liability flows, remove them from cash flows and take them out of bank account")
             cash, liab_df, unique_liabilities_dates = process_expired_liab(unique_liabilities_dates, current_date, liab_df)
             
             summary_df.loc[current_date, "Liability cash flow"] = -float(cash)

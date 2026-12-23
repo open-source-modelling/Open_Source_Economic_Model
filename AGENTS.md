@@ -6,8 +6,8 @@ Instructions for AI coding agents working on the **Open-Source Economic Model (O
 
 OSEM simulates, on an annual discrete timeline:
 
-1. Evolution and performance of investments (equities, corporate and government bonds, cash)
-2. Liability cash outflows
+1. Evolution and performance of investments (equities, corporate and government bonds, total return indices, cash)
+2. Liability cash flows: the payments to customers and the premiums they pay, for the existing business and for the new business of every period
 3. Proportional rebalancing to absorb liquidity surpluses and deficits, then rebalancing back inside the strategic asset allocation bands, buying newly issued bonds where a group of bonds has to grow
 
 The entry point is `src/osem/main.py`. Configuration comes from `ALM.ini` and CSV files under `Input/`. Results are written to `Output/Results.csv`, and summarised for readers in `Output/Report.html`.
@@ -23,18 +23,18 @@ All production code is an installable package under `src/osem/` (`import osem`, 
 - **Run:** `python -m osem.main`, or the `osem` console-script installed by the editable install, from the repository root (so `ALM.ini`/`Input/`/`Output/` resolve via `os.getcwd()` as before — this did not change).
 - **Import inside the package:** modules import siblings as `from osem.CurvesClass import Curves`, never flat (`from CurvesClass import Curves`). Production code never imports from `unit_tests`: the tests import `osem`, so this creates a circular import that stops the model from loading. Check for stray editor auto-imports.
 - **Tests:** `unit_tests/*.py` import the same way (`from osem.CurvesClass import Curves`). `pyproject.toml` sets `pythonpath = ["src"]` under `[tool.pytest.ini_options]`, so `pytest` resolves `osem` without requiring the editable install.
-- **Notebooks:** each notebook locates the repo root by walking up for `ALM.ini`, then does `sys.path.insert(0, str(base_folder / "src"))` before importing `osem.*` — keep this bootstrap cell first if you add a new notebook that imports production code. Notebooks never read the live `Input/` or `Output/` folders: they load `notebooks/data/notebooks.ini`, which has the keys of `ALM.ini` and names a small, fixed input set in `notebooks/data/Input`, and `summary_charts.ipynb` and `total_return_index.ipynb` read `notebooks/data/Output/Results.csv`, which `python notebooks/data/make_results.py` regenerates.
+- **Notebooks:** each notebook locates the repo root by walking up for `ALM.ini`, then does `sys.path.insert(0, str(base_folder / "src"))` before importing `osem.*` — keep this bootstrap cell first if you add a new notebook that imports production code. Notebooks never read the live `Input/` or `Output/` folders: they load `notebooks/data/notebooks.ini`, which has the sections and keys of `ALM.ini` except the unused `[INTERMEDIATE]`, and names a small, fixed input set in `notebooks/data/Input`, and `summary_charts.ipynb` and `total_return_index.ipynb` read `notebooks/data/Output/Results.csv`, which `python notebooks/data/make_results.py` regenerates.
 
 ### Two-layer design
 
 | Layer | Contents | Mutated during the main loop? |
 |-------|----------|-------------------------------|
-| Static dataclasses | `EquityShare`, `CorpBond`, `GovBond`, `TotalReturnIndex`, `Cash`, `Liability`, `UnitLinkedPolicy`, `UnitLinkedFund`, `Society` — loaded once from CSV | No |
+| Static dataclasses | `EquityShare`, `CorpBond`, `GovBond`, `TotalReturnIndex`, `Cash`, `Liability`, `UnitLinkedPolicy`, `UnitLinkedFund`, `Society` — loaded once from CSV. The loop also creates new ones: a `CorpBond` or `GovBond` for each newly issued bond it buys, and a `UnitLinkedPolicy` for each new policy it sells | No |
 | pandas DataFrames | Prices, units, spreads, bank account, company account, cash-flow matrices, UL policy state, summary | Yes |
 
 Individual `EquityShare` / `CorpBond` / `GovBond` / `TotalReturnIndex` instances hold metadata and pricing logic. All simulation state evolves in DataFrames. Do not write back to dataclass instances after import.
 
-Portfolio wrappers (`EquitySharePortfolio`, `BondPortfolio`, `TotalReturnIndexPortfolio`) are also static after setup.
+The portfolio wrappers `EquitySharePortfolio` and `TotalReturnIndexPortfolio` are also static after setup. `BondPortfolio` is not: `main.py` adds every newly issued bond to it during the run.
 
 ### Dataflow
 
@@ -49,7 +49,9 @@ flowchart TB
         CSV --> ixInput[TotalReturnIndex dict]
         CSV --> bands[AllocationBands]
         CSV --> newTerms[New bond terms]
-        CSV --> liabObj[Liability]
+        CSV --> liabObj[cashflow mode: Liability]
+        CSV --> ulObj[unit_linked mode: UnitLinkedPolicy dict, UnitLinkedFund, Society]
+        CSV --> nbObj[New business of the mode]
         EIOPA[EIOPA files] --> curves[Curves]
         eqInput --> eqPtf[EquitySharePortfolio]
         bdInput --> bdPtf[BondPortfolio]
@@ -57,15 +59,18 @@ flowchart TB
     end
 
     subgraph preloop [Pre-Loop]
-        eqPtf --> cfDicts[div_dict / ter_dict]
+        eqPtf --> divDict[div_dict]
         bdPtf --> bondDicts[cpn_flows / not_flows]
-        cfDicts --> cfDfs[div_df / ter_df]
+        divDict --> divDf[div_df]
         bondDicts --> bondDfs[cpn_df / not_df]
         liabObj --> liabDf[liab_df]
+        ulObj --> ulDfs[ul_mv_df / ul_gv_df / ul_premium_df]
+        nbTables[nb_tables, empty at t0]
         eqPtf --> eqDfs[eq_price_df / eq_growth_df / eq_units_df]
         bdPtf --> bdDfs[bd_price_df / bd_zspread_df / bd_units_df]
         ixPtf --> ixDfs[ix_price_df / ix_growth_df / ix_units_df]
         cashObj --> bankDf[bank_account]
+        companyDf[company_account, 0 at t0]
         bdPtf --> calib[calibrate_bond_portfolio at t0]
         calib --> newBd[derive_new_bond_assumptions]
         newTerms --> newBd
@@ -73,17 +78,26 @@ flowchart TB
 
     subgraph loop [Main Loop per current_date]
         carry[Carry forward units and cash]
-        expire[process_expired_cf / process_expired_liab]
+        expire[process_expired_cf / process_expired_liab, then the new business of cashflow mode]
         grow[Equity and index growth + bond DCF repricing]
+        ulFn[unit_linked mode: process_unit_linked_period / add_new_policies]
         tradeFn[trade - proportional rebalance]
         bandFn[rebalance_to_bands]
         newFn[create_new_bonds / add_new_bonds]
-        carry --> expire --> grow --> tradeFn --> bandFn --> newFn
+        carry --> expire --> grow --> ulFn --> tradeFn --> bandFn --> newFn
+        nbObj --> expire
         expire --> bankDf
-        expire --> cfDfs
+        expire --> divDf
+        expire --> bondDfs
+        expire --> liabDf
         grow --> eqDfs
         grow --> bdDfs
         grow --> ixDfs
+        nbObj --> ulFn
+        ulFn --> ulDfs
+        ulFn --> nbTables
+        ulFn --> bankDf
+        ulFn --> companyDf
         tradeFn --> eqDfs
         tradeFn --> bdDfs
         tradeFn --> ixDfs
@@ -120,7 +134,7 @@ flowchart TB
 | `src/osem/ConfigurationClass.py` / `src/osem/SettingsClasses.py` | Config and run parameters (`liability_mode`, `random_seed`) |
 | `src/osem/CashClass.py` | Initial cash balance |
 | `src/osem/SocietyClass.py` | Mortality tables for unit-linked decrements |
-| `src/osem/TraceClass.py` | Optional call tracing (`tracer`); enabled via `ALM.ini` `[TRACE]` |
+| `src/osem/TraceClass.py` | Call tracing for debugging: a function under an `@tracer` line prints each call to it when `ALM.ini` `[TRACE]` is on. Every `@tracer` line is commented out for now, so the setting does nothing until one is restored |
 | `src/osem/logging_utils.py` | `get_file_logger` (per-module log file in the `Logs` folder) and `set_log_level` (one level for all of them, through the `osem` package logger) |
 | `src/osem/FrequencyClass.py` | Dividend/coupon frequency enums used by equity and bond classes |
 | `src/osem/SectorClass.py` | `Sector` enum: the 14 economic sectors an asset can be in, spelled as in the input files and listed in reporting order; `check_sector`, which every asset class calls when it is created; `sector_column`, the name of a sector's column in `Results.csv` |
@@ -138,11 +152,11 @@ flowchart TB
 
 | Section | Maps to |
 |---------|---------|
-| `[TRACE]` | `Configuration.trace_enabled` → `tracer.enabled` in `main.py` |
+| `[TRACE]` | `Configuration.trace_enabled` → `tracer.enabled` in `main.py`. No effect while every `@tracer` line in the code is commented out |
 | `[LOGGING]` | `logging_level`: the level of every log file in `Logs/` and of the console, applied by `main.py` with `set_log_level`. The log file names are set in code |
-| `[INTERMEDIATE]` | Optional intermediate CSV output paths (`intermediate_enabled`, `intermediate_path`) |
+| `[INTERMEDIATE]` | Optional folder and file names for intermediate results (`intermediate_enabled`, `intermediate_path`). Read, but not used: a run writes no intermediate files, and the ones in `Intermediate/` are left from an older version |
 | `[INPUT]` | Input/output folder paths and file names (`input_*`, `output_path`). Every key is required, including the files that the run's `liability_mode` does not read. `corporate_bonds` and `government_bonds` name the two bond files, and `indices` the total return index file (`input_index_portfolio`). `new_corporate_bonds` and `new_government_bonds` name the two files with the terms of newly issued bonds. There is no `curves` key: the curve file is named in `Parameters.csv` |
-| `[BASE]` (optional) | Override `base_folder`; defaults to current working directory |
+| `[BASE]` (optional) | `base_folder`, the folder the `[INPUT]` paths start from; without the section it is the current working directory. `ALM.ini` itself, the two curve files named in `Parameters.csv` and the `Logs` folder are always looked for in the working directory |
 
 Note: `Configuration` also stores paths for `input_param_no_VA` and `input_spread`, but the main run loads EIOPA files via paths in `Settings` (`Parameters.csv`), not those `Configuration` fields directly.
 
@@ -156,7 +170,7 @@ Note: `Configuration` also stores paths for `input_param_no_VA` and `input_sprea
 
 ### Assets
 
-- **Equities:** deterministic growth each period using the fixed per-asset `eq_growth_df[modelling_date]` column, applied by `grow_prices`; not re-priced via DCF in the loop. Growth is scaled by `time_frac = (current_date - previous_date).days / 365.25`. Equities are never sold because the run ends: `main.py` builds no terminal flows, so they are held at market value on the last date (`EquitySharePortfolio.create_terminal_flows` stays for the notebooks and `bisection_growth`)
+- **Equities:** deterministic growth each period using the fixed per-asset `eq_growth_df[modelling_date]` column, applied by `grow_prices`; not re-priced via DCF in the loop. Growth is scaled by `time_frac = (current_date - previous_date).days / 365.25`. Equities are never sold because the run ends: `main.py` builds no terminal flows, so they are held at market value on the last date (`EquitySharePortfolio.create_terminal_flows` stays for `equity_pricing.ipynb`, and `EquityShare.create_single_terminal`, which it calls, also for `bisection_growth`)
 - **Bonds:** carry forward `bd_price_df[previous_date]` into the new column, then DCF repricing each period via `price_bond_portfolio` (remaining flows discounted to `current_date` on the year `proj_period + 1` curve); z-spread calibrated once at t0 via `calibrate_bond_portfolio` (stored in `bd_zspread_df`, not on the bond instances). Corporate and government bonds go through all of this together: `main.py` loads both files into one `BondPortfolio`, so they share `cpn_df`, `not_df` and the `bd_*` tables, and their asset ids must not overlap. A bond keeps its whole schedule to maturity, even past `Settings.end_date`: `generate_coupon_dates` and `create_single_maturity` take no end date, so the t0 calibration sees the real bond, and a bond still alive at the end of the run is not redeemed at par there but held at its market value on the last date. Flows dated after `end_date` stay in `cpn_df` / `not_df` and only feed the pricing
 - **Newly issued bonds:** rebalancing buys bonds that are issued on the current date, so that the allocation bands can still be met once the existing bonds have matured. They are bought only when needed: when a band is breached and a group of bonds has to grow (see Trading). `trade()` never buys them, and with no bands set none are bought. Corporate and government bonds are kept apart throughout, like the existing ones. The terms are in `Input/New_Corporate_Bonds.csv`, one row per sector, and `Input/New_Government_Bonds.csv`, one row in all. A sector without a row gets no new bonds, and a file with only the header switches that bond type off. Right after the t0 calibration, `derive_new_bond_assumptions` gives each sector in the file the average calibrated z-spread of its starting corporate bonds, weighted by market value, and new government bonds the same average over the starting government bonds. It also gives the split of the starting corporate bonds over those sectors, and it raises if a row has no starting bonds to take its spread from
 - **Creating and adding a new bond:** `create_new_bonds` makes one bond for each amount in `BandRebalance.purchases`, so at most one per sector and date. `create_new_bond` issues it at par on the projected curve of its issue date: a notional of 100, the coupon rate from `FixedCouponBond.par_coupon_rate`, and units equal to the amount divided by the price. A coupon cannot be negative, so at negative yields it is 0 and the price is above 100. `add_new_bonds` puts the bond in the five bond tables (`BondTables`) with 0 on the dates it did not exist, and pays for it from the bank account. `main.py` then adds it to `bd_ptf`, `asset_sectors` and `position_asset_classes` and rebuilds `corp_ids` and `gov_ids`. From then on it is an ordinary bond: it pays coupons, is repriced at its own z-spread, traded, rebalanced and repaid by the same code. Count a new bond's coupons from the day after its issue date (`create_coupon_flows(issue_date + timedelta(days=1))`): `generate_coupon_dates` starts with the issue date itself, and a coupon paid on that day would lift the price above par
@@ -168,7 +182,7 @@ Note: `Configuration` also stores paths for `input_param_no_VA` and `input_sprea
 
 Selected by `Settings.liability_mode` from `Input/Parameters.csv`:
 
-- **`cashflow`:** precomputed absolute cash flows from `Input/Liability_Cashflow.csv` (single aggregated row); expired via `process_expired_liab`
+- **`cashflow`:** precomputed absolute cash flows from `Input/Liability_Cashflow.csv`, one payment per row of the file, held as the single row of `liab_df`; expired via `process_expired_liab`
 - **New business in `cashflow` mode:** on every projection date, including the last, `main.py` adds the `Premium` of `Input/Cashflow_New_Business.csv` to `bank_account` and takes out its `Payment`, right after the expired liabilities. The two amounts are the same on every date. They are traded like any other cash, but they are not asset income, so they are not part of `Portfolio return`. Two zeros, or a file with only the header, give exactly the results of a run without new business
 - **`unit_linked`:** policy-level simulation from `Input/Unit_Linked_Policies.csv`, `Input/Unit_Linked_Fund.csv`, and `Input/mortality.csv` via `Society`; state in `ul_mv_df` / `ul_gv_df` / `ul_premium_df` (there is no separate active-flag matrix — a policy that dies or lapses simply has its row dropped from all three, see `apply_mortality` / `apply_lapse` in `MainLoop.py`, so `main.py` records each policy's path with `record_policy_history` as it goes); `process_unit_linked_period` after growth and before `trade()`; insurer fees (entry and admin) are paid out of `bank_account` into `company_account`, which is never traded or invested and earns no return. See `Documentation/Unit_Linked_Methodology.md`
 - **New business in `unit_linked` mode:** on every projection date, including the last, `main.py` sells the policies of `Input/Unit_Linked_New_Business.csv`, one per row and the same set each time. A file with only the header sells none and gives exactly the results of a run without new business. The policies join at the end of the period, after those in force are processed and before `trade()`, so their first return, yearly premium, admin fee and chance of death or lapse come in the next period. `create_new_policies` makes them, with ids that follow the highest one used, `add_new_policies` puts them in the tables, and `new_business_premium` gives the initial premium (into `bank_account`) and its entry fee (on to `company_account`). What is left is the opening MV, so assets and reserve rise by the same amount
@@ -181,7 +195,7 @@ Selected by `Settings.liability_mode` from `Input/Parameters.csv`:
 - **Strategic asset allocation bands.** `Input/Allocation_Bands.csv` (`allocation_bands` in `ALM.ini`) gives a minimum and a maximum weight for any `AssetClass` and any `Sector`, as a share of the invested assets, cash excluded (`End market value`). A group without a row has no band, and a file with only the header sets none, which trades exactly as before bands existed. `get_allocation_bands` reads it into `AllocationBands`, which stops the run at load if a weight is outside 0 to 1, a minimum is above its maximum, a group has two bands, the minimums of one kind (asset classes, or sectors) add up to more than 1 or the maximums (1 for a group without a band) to less than 1, or the `Government` sector band and the `Government_Bond` asset class band do not overlap (they hold the same positions). `main.py` builds `position_asset_classes`, the `AssetClass` of every asset id, next to `asset_sectors`
 - After `trade()`, on every date including the last (it is cash-neutral), `main.py` calls `rebalance_to_bands`. If a band is breached, it sells what is above its maximum and buys what is below its minimum, back to the band edge, not to a target or midpoint. The positions fall into cells, one per asset class and sector pair, and every position in a cell is scaled by the same percentage. `nearest_banded_values` picks the cell values: the least trading, measured as the sum of (change)² / (trading weight) over the cells, that puts every group inside its band and keeps the total. The trading weight of a cell is its value before, except where new bonds can be bought (next point). So a single breached band is traded to its edge and every other group is scaled by one percentage to pay for it, as `trade()` does with cash; when an asset class band and a sector band pull on the same cells, the trades are shared between them. It is solved with Dykstra's alternating projection algorithm (exact projections on the asset class bands, the sector bands and non-negative values, with a correction per set); plain alternating projection stalls when the two kinds of band pull on one cell, as when corporate bonds are left in only one sector. The result matches a reference quadratic-programming solver to about 1e-8 of the portfolio. With only a few positions the algorithm can stand still for many rounds and then move on, so the solver does not stop just because a round moves nothing. It stops when every projection of such a round would also end at the same point without its correction, as no later round changes the values then. Known limitation: it also stops after `MAX_BAND_ITERATIONS` (20,000) rounds. That can be too few when a position of about 0.02% of the portfolio or less has to grow to several hundred times its value, or when bands set to fractions of a percent leave almost no room, and a band that could be met then stays breached
 - Where new bonds can be bought (`issuable_shares`: the corporate bonds of each sector in the new corporate bond file, with its share of the starting corporate bonds, and the government bonds with a share of 1), a cell that has to grow keeps the units of the bonds it holds, and the increase is returned in `BandRebalance.purchases`, for new bonds. Such a cell counts for at least its share of the minimum weight of its asset class when trades are shared out: with a 10% minimum on corporate bonds and a share of 35%, for 3.5% of the portfolio. So a cell can be bought when it is empty, and sectors with little left are bought in line with the starting split, while the sector bands still apply. A cell that has to shrink is scaled down like any other. The money for the purchases stays in the bank account until `add_new_bonds` spends it, right after the rebalancing. Purchases below `MIN_PURCHASE_SHARE` of the portfolio (about a cent on 200 million) are left out as rounding noise
-- Everything else is only scaled, as `trade()` does: a group worth 0 in which no new bonds can be bought, such as indices when none are held, or corporate bonds after every one has matured in a run without new bonds, cannot be bought, and a position sold to 0 to meet a band never comes back. New bonds are not bought for a sector band alone: without a minimum weight on the asset class, an empty cell counts for nothing. A band that cannot be met does not stop the run: `rebalance_to_bands` gets as close as it can, `main.py` logs a warning, `Allocation bands breached` counts it and the report flags it. The modelling date is not rebalanced, so the portfolio may start outside its bands
+- Everything else is only scaled, as `trade()` does: a group worth 0 in which no new bonds can be bought, such as indices when none are held, or corporate bonds after every one has matured in a run without new bonds, cannot be bought, and a position sold to 0 to meet a band never comes back. A sector band alone buys new bonds only while some bonds of that sector are still held: without a minimum weight on the asset class, an empty cell counts for nothing. A band that cannot be met does not stop the run: `rebalance_to_bands` gets as close as it can, `main.py` logs a warning, `Allocation bands breached` counts it and the report flags it. The modelling date is not rebalanced, so the portfolio may start outside its bands
 
 ### Main loop helpers (`MainLoop.py`)
 
@@ -245,7 +259,7 @@ Follow these patterns when adding or changing code. Prefer the style in `MainLoo
 
   For bonds, build the dict with `bonds_by_asset_id(...)` instead of a comprehension, and for indices with `indices_by_asset_id(...)`. A comprehension keeps the last of two positions with the same `asset_id` and drops the other without a warning; these helpers raise.
 
-- Asset ids are strings for every asset type: `EquityShare`, `CorpBond`, `GovBond`, `TotalReturnIndex` and `Cash`, and so the index of every asset DataFrame. A bond's id, corporate or government, is its ISIN. The illustrative equities, cash and indices have dummy ids in ISIN format: `XX` (a code no country holds, so no real security has it), an asset-class tag (`EQ`, `CA`, `IX`), a number padded to 7 digits (the old integer id for equities and cash, 2000001 to 2000010 for the ten equities added for sector variety, 1 to 15 for the indices), and the ISIN check digit, such as `XXEQ00011250` or `XXIX00000011`. A newly issued bond is created during the run and never typed into a file, so its id says what was bought and when: type, sector or issuer country, and year of issue, without spaces, such as `NEW-Corporate_Bond-Health_Care-2031`. `EquityShare.__post_init__`, `FixedCouponBond._validate_bond_terms` and `TotalReturnIndex.__post_init__` reject an empty or non-string id. Two asset classes may not use the same id, as the sector of a position is looked up by its id alone: `main.py` checks this with `check_unique_asset_ids`. Policy, fund and liability ids are not asset ids and stay `int`.
+- Asset ids are strings for every asset type: `EquityShare`, `CorpBond`, `GovBond`, `TotalReturnIndex` and `Cash`, and so the index of every asset DataFrame. A bond's id, corporate or government, is its ISIN. The illustrative equities and indices have dummy ids in ISIN format: `XX` (a code no country holds, so no real security has it), an asset-class tag (`EQ`, `IX`), a number padded to 7 digits (the old integer id for equities, 2000001 to 2000010 for the ten equities added for sector variety, 1 to 15 for the indices), and the ISIN check digit, such as `XXEQ00011250` or `XXIX00000011`. Two equities in the live file have a real ISIN instead, `DE0008404005` and `DE0005190003`. The cash position is `XEUR00000014` in all three input sets. A newly issued bond is created during the run and never typed into a file, so its id says what was bought and when: type, sector or issuer country, and year of issue, without spaces, such as `NEW-Corporate_Bond-Health_Care-2031`. `EquityShare.__post_init__`, `FixedCouponBond._validate_bond_terms` and `TotalReturnIndex.__post_init__` reject an empty or non-string id. Two asset classes may not use the same id, as the sector of a position is looked up by its id alone: `main.py` checks this with `check_unique_asset_ids`. Policy, fund and liability ids are not asset ids and stay `int`.
 
 - Portfolio wrappers expose a consistent API:
 
@@ -282,8 +296,8 @@ instrument.create_single_cash_flows()
 | DataFrame | Index | Columns |
 |-----------|-------|---------|
 | `eq_price_df`, `eq_units_df`, `bd_price_df`, `bd_units_df`, `ix_price_df`, `ix_units_df` | `asset_id` | modelling dates |
-| `eq_growth_df`, `ix_growth_df`, `bd_zspread_df` | `asset_id` | the modelling date only: each equity's growth rate, each index's growth rate net of its fee, and each bond's z-spread calibrated at t0 |
-| `div_df`, `cpn_df`, `ter_df`, `not_df` | `asset_id` | cash-flow dates |
+| `eq_growth_df`, `ix_growth_df`, `bd_zspread_df` | `asset_id` | the modelling date only: each equity's growth rate, each index's growth rate net of its fee, and each bond's z-spread calibrated at t0. A newly issued bond adds a row with the spread it was issued at, the average of its sector or of the government bonds |
+| `div_df`, `cpn_df`, `not_df` | `asset_id` | cash-flow dates |
 | `bank_account` / `company_account` | single row (`loc[0, date]`) | modelling dates |
 | `liab_df` | `liability_id` | liability payment dates |
 | `ul_mv_df`, `ul_gv_df`, `ul_premium_df` | `policy_id` | modelling dates |
@@ -315,7 +329,7 @@ When adding a new date column in the loop, carry forward from `previous_date`, t
 ### Dates and time
 
 - Modelling timeline: `set_dates_of_interest()` returns annual anniversaries of the modelling date (`modelling_date + relativedelta(years=k)`), so projection date `k` lines up with the projected curve for year `k` and the last date equals `Settings.end_date` — exactly `n_proj_years` dates. `main.py` raises if there are more dates than projected curve years. Do not step with fixed day counts: 365-day steps drift a day every leap year and overshoot the horizon.
-- Year fractions: use `days / 365.25` in the main loop and DCF discounting (some older equity helpers use `365.5` — prefer `365.25` for new code).
+- Year fractions: use `days / 365.25`, in the main loop and in DCF discounting.
 - Payment schedules: `relativedelta(months=(12 // frequency))` from `issue_date`, skipping dates before `modelling_date`. A bond's schedule runs to its maturity date, not to the end of the modelling window.
 - `Frequency` is an `IntEnum` (`MONTHLY=12`, `QUARTERLY=4`, etc.) stored as int in CSV.
 - **Coupon rate is per payment, not annualised.** `coupon_rate` on `CorpBond` and `GovBond` (CSV `Coupon_Rate`) is the rate paid on each coupon date whatever the `Frequency`: `coupon_amount() = coupon_rate × notional`. A quarterly bond with `Coupon_Rate 0.02` pays 8% a year. For a bond quoted with annual coupon `c` paid `f` times a year, enter `c / f`. This is intended behaviour — do not divide by the frequency in the code.
@@ -354,7 +368,7 @@ When adding a new date column in the loop, carry forward from `previous_date`, t
 
 ### Function and method naming
 
-**All functions and methods are `snake_case`, no exceptions.** This includes free functions, module-level helpers, and every method on every class (`Curves`, `BondPortfolio`, `EquitySharePortfolio`, `UnitLinkedPortfolio`, etc.). Classes and dataclasses stay `PascalCase` — this rule governs callables only, not type names.
+**All functions and methods are `snake_case`.** The only exception is `import_SWEiopa`, named after Smith-Wilson and EIOPA; do not add others. The rule includes free functions, module-level helpers, and every method on every class (`Curves`, `BondPortfolio`, `EquitySharePortfolio`, `UnitLinkedPortfolio`, etc.). Classes and dataclasses stay `PascalCase` — it governs callables only, not type names.
 
 | Rule | Example |
 |------|---------|
@@ -403,7 +417,7 @@ Do not introduce PascalCase or camelCase for a new function or method, even to v
 ### Docstrings and logging
 
 - Every function: short description, then `Parameters` and `Returns` sections.
-- Use the hybrid Sphinx style already in the codebase (`:type param: type` under `Parameters`).
+- Write each parameter as `name: type` under `Parameters`, with its description on the next line, as most modules do. `EquityClasses.py` and some functions in `MainLoop.py` and `UnitLinkedClasses.py` still write `:type name: type`; keep that form only when editing one of their docstrings.
 - Many modules set up a module-level `logger` with `get_file_logger` (`logging_utils.py`), each with a dedicated log file (e.g. `EquityClasses.log`, `BondClass.log`, `ALM.log`). The files go in the `Logs` folder of the working directory, created if missing; pass only a file name, not a path. The logger name must be inside the `osem` package: `__name__` in a package module, and `"osem.main"` in `main.py`, whose `__name__` is `"__main__"` when run with `-m`. Do not give a module logger a level of its own: it takes the `[LOGGING]` level through the `osem` package logger.
 
 ### Validation and immutability
@@ -421,7 +435,7 @@ Do not introduce PascalCase or camelCase for a new function or method, even to v
 - Update `unit_tests/` when changing public behaviour.
 - GitHub Actions (`.github/workflows/tests.yml`) runs `pytest` from the repository root on every push to `main` and every pull request: on Ubuntu with Python 3.10 and 3.13, and on Windows with Python 3.13. Keep the code working at both ends of the Python and pandas ranges in `pyproject.toml`, and keep paths free of Windows-only separators and file-name case mismatches, which pass on Windows but fail on Linux.
 - `pytest` does not run the notebooks. When changing what a public function returns, also search `notebooks/` for its callers.
-- Tests read the small fixture in `unit_tests/fixed_settings` (its `ALM.ini` and `Input` folder), never the project's `Input/` folder, so they do not change when the live inputs are retuned. The end-to-end runs in `test_Report.py` copy it into a temporary folder and take a few seconds each. Its 5 policies hold 720,000 and its assets about 817,000, so a unit-linked run lasts the 10 test years; keep them in that balance when editing either. Its `Index_Portfolio.csv` holds the 15 dummy indices at 10 units each, 22,310 in all. When `main.py` started loading indices, that amount was taken off the fixture cash, and so were the 30,000 of the three shares later added in sectors the others lacked (Financials, Health Care and Technology, 100 units at 100 each), so the assets stayed at about 817,000 and the cash is now 647,690. The notebook cash in `notebooks/data/Input` paid for the same (now 47,690).
+- Tests read the small fixture in `unit_tests/fixed_settings` (its `ALM.ini` and `Input` folder), never the project's `Input/` folder, so they do not change when the live inputs are retuned. The end-to-end runs in `test_Report.py` copy it into a temporary folder and take a few seconds each. Its 5 policies hold 720,000 and its assets about 816,000, so a unit-linked run lasts the 10 test years; keep them in that balance when editing either. Its `Index_Portfolio.csv` holds the 15 dummy indices at 10 units each, 22,310 in all. When `main.py` started loading indices, that amount was taken off the fixture cash, and so were the 30,000 of the three shares later added in sectors the others lacked (Financials, Health Care and Technology, 100 units at 100 each), so the assets stayed the same and the cash is now 647,690. The notebook cash in `notebooks/data/Input` paid for the same (now 47,690).
 - A change to the live `Input/` files does not reach the notebooks or the tests. A change to an input format, such as a new column, does: make it in `notebooks/data/Input` and `unit_tests/fixed_settings/Input` too, then rerun `make_results.py` and the notebooks.
 
 ### Run report
@@ -455,8 +469,8 @@ Do not introduce PascalCase or camelCase for a new function or method, even to v
 |------|--------|
 | Configuration | `ALM.ini` → `Configuration` |
 | Run parameters | `Input/Parameters.csv` → `Settings` |
-| Portfolios | `Input/Cash_Portfolio.csv`, `Input/Equity_Portfolio.csv` (illustrative positions with dummy asset ids `XXCA…` and `XXEQ…`; each equity's `Sector` follows its NACE code). The last 10 equities are one position of 1,000,000 in each sector the others lacked, paid for out of cash (now 30,000,000) |
-| Corporate bonds | `Input/Corporate_Bond_Portfolio.csv`: 201 real euro fixed-coupon bullet bonds from the iShares Core € Corp Bond UCITS ETF holdings of 30 Oct 2026. They were picked from the bonds issued by 29 April 2023, keeping the fund's sector mix with at most two bonds per issuer. Market prices are set on the t0 curve, the EIOPA EUR curve of 30 Sep 2026 in `Curves_no_VA.csv`, at each bond's z-spread observed on 30 Oct 2026 against that curve, so the calibration recovers those spreads (−39 bp to +164 bp); the market value is 31,706,535. The prices belong to that curve and to the modelling date (30 Sep 2026, the date of the curve): after changing either, reprice the bonds at their observed spreads, or the calibration returns different ones. `Z_Spread` holds the sector median as the starting value, `Default_Probability` is the risk-neutral rate z / (1 − `Recovery_Rate`), floored at 0 (it is 0 for the seven bonds with a negative spread), and `Issue_Date` is the start of the first coupon period. `Asset_ID` is the bond's ISIN. `Sector` follows the NACE code, except for Dassault Systèmes, filed under aircraft manufacturing (C30.3) but set to Technology. `Issuer` is for reference; the loader does not read it |
+| Portfolios | `Input/Cash_Portfolio.csv`, `Input/Equity_Portfolio.csv` (illustrative positions: the cash has the id `XEUR00000014`, and the equities have dummy ids `XXEQ…` except for two with real ISINs; each equity's `Sector` follows its NACE code). The last 10 equities are one position of 1,000,000 in each sector the others lacked, paid for out of cash (now 30,000,000) |
+| Corporate bonds | `Input/Corporate_Bond_Portfolio.csv`: 201 real euro fixed-coupon bullet bonds from the iShares Core € Corp Bond UCITS ETF holdings of 30 Oct 2026. They were picked from the bonds issued by 29 April 2023, keeping the fund's sector mix with at most two bonds per issuer. Market prices are set on the t0 curve, the EIOPA EUR curve of 30 Sep 2026 in `Curves_no_VA.csv`, at each bond's z-spread observed on 30 Oct 2026 against that curve, so the calibration recovers those spreads (−39 bp to +164 bp); the market value is 31,706,535. The prices belong to that curve and to the modelling date (30 Sep 2026, the date of the curve): after changing either, reprice the bonds at their observed spreads, or the calibration returns different ones. `Z_Spread` is only a placeholder that the t0 calibration replaces, one value for each of 16 groups of issuers, which are finer than `Sector` (banks and insurers have their own, for example). `Default_Probability` is the risk-neutral rate z / (1 − `Recovery_Rate`), floored at 0 (it is 0 for the seven bonds with a negative spread), and `Issue_Date` is the start of the first coupon period. `Asset_ID` is the bond's ISIN. `Sector` follows the NACE code, except for Dassault Systèmes, filed under aircraft manufacturing (C30.3) but set to Technology. `Issuer` is for reference; the loader does not read it |
 | Government bonds | `Input/Government_Bond_Portfolio.csv`: 376 real euro fixed-coupon bullet bonds of 17 euro-area governments, from the ECB list of eligible marketable assets of 3 Nov 2026. The file holds every nominal bond of those governments issued by 29 April 2023 and still outstanding. OpenFIGI tickers were used to leave out strips, inflation-linked, retail and EMTN issues, Greek PSI bonds and Portuguese perpetuals, as well as Malta and the domestic Croatian, Bulgarian, Lithuanian and Latvian lines, whose coupon frequency those sources do not give. Italian BTPs pay twice a year, so their `Coupon_Rate` is half the annual coupon; the others pay once a year. `Issue_Date` is the last coupon date on or before the first issue, so the coupon schedule lands on the maturity date. `Z_Spread` is 0 and `Market_Price` is the price on the t0 curve at a zero z-spread, so the calibration recovers spreads of 0. Each bond has the same market value, about 280,284, so 105.4 million in total. `Asset_ID` is the bond's ISIN. `Sector` is `Government` on every row |
 | Allocation bands | `Input/Allocation_Bands.csv` (`allocation_bands` in `ALM.ini`; columns `Group_Type` (`Asset_Class` or `Sector`), `Group`, `Min_Weight`, `Max_Weight`). The live file sets equities 5% to 25%, corporate bonds 10% to 30%, government bonds 40% to 75%, indices 0% to 10%, and every sector but Government at most 15%. The last corporate bond matures in 2042, so from 2042 the corporate bond minimum is met only because newly issued bonds are bought; with a header-only `New_Corporate_Bonds.csv` the report flags it in every year from 2042. The fixture and notebook files hold only the header, so the tests and notebooks run without bands unless a test writes its own |
 | Newly issued bonds | `Input/New_Corporate_Bonds.csv` (`new_corporate_bonds` in `ALM.ini`; columns `Asset_Type` (always `Corporate_Bond`), `Sector`, `Term_Years`, `Frequency`) and `Input/New_Government_Bonds.csv` (`new_government_bonds`; columns `Asset_Type` (always `Government_Bond`), `Issuer_Country`, `Term_Years`, `Frequency`). `Term_Years` is the whole number of years from issue to maturity, and `Frequency` the number of coupons a year. The live files set 10 years for each of the 12 sectors with corporate bonds at the modelling date and 15 years for government bonds, all with annual coupons. `Issuer_Country` is a label, `Generic` in the live file. The fixture and notebook files hold only the header |
@@ -510,7 +524,7 @@ Do not introduce PascalCase or camelCase for a new function or method, even to v
 Do not duplicate full methodology here. Refer to:
 
 - `Documentation/Unit_Linked_Methodology.md` / `Documentation/Unit_Linked_Methodology.html` — unit-linked MVP
-- `Documentation/OSEM_Documentation_draft.ipynb` — same content as notebook
+- `Documentation/OSEM_Documentation_draft.ipynb` — draft of the methodology of the whole model; `OSEM_Documentation_draft.pdf` has the same content
 - `notebooks/prototypes/` — maintained topic-specific deep dives and their rendered PDFs
 - `notebooks/examples/` — maintained example-output notebooks and their rendered PDFs
 

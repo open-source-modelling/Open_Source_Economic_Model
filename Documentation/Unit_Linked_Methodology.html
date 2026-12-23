@@ -296,7 +296,7 @@
   <nav class="toc" aria-label="Table of contents">
     <h2>Contents</h2>
     <a href="#summary">Executive summary</a>
-    <a href="#comparison">Current vs proposed</a>
+    <a href="#comparison">The two liability modes</a>
     <a href="#concepts">Core concepts</a>
     <a href="#inputs">Data inputs</a>
     <a href="#loop">ALM main loop</a>
@@ -332,9 +332,10 @@
         (mortality first, then lapse on survivors), <strong>dual cash accounts</strong> (fund
         <code>bank_account</code> vs insurer <code>company_account</code>), entry fee as a fixed
         percentage of gross premium, and a fixed <code>random_seed</code> in <code>Parameters.csv</code>
-        for reproducible liquidation outcomes. Periods need not be exactly one year — all annual
-        rates are scaled by <code>time_frac = (current_date − previous_date).days / 365.25</code>,
-        matching the asset-side convention in <code>main.py</code>.
+        for reproducible liquidation outcomes. A run moves forward one year at a time. A year has
+        365 or 366 days, so all annual rates are scaled by
+        <code>time_frac = (current_date − previous_date).days / 365.25</code>, as on the asset side
+        in <code>main.py</code>.
       </div>
       <p>
         This methodology extends the OSEM proof-of-concept described in
@@ -343,15 +344,15 @@
       </p>
     </section>
 
-    <!-- 2. Current vs proposed -->
+    <!-- 2. The two liability modes -->
     <section id="comparison">
-      <h2>2. Current vs proposed liability model</h2>
+      <h2>2. The two liability modes compared</h2>
       <table>
         <thead>
           <tr>
             <th>Aspect</th>
-            <th>Current (<code>cashflow</code> mode)</th>
-            <th>Proposed (<code>unit_linked</code> mode)</th>
+            <th><code>cashflow</code> mode</th>
+            <th><code>unit_linked</code> mode</th>
           </tr>
         </thead>
         <tbody>
@@ -387,8 +388,8 @@
           </tr>
           <tr>
             <td>Period length</td>
-            <td>N/A</td>
-            <td>Sub-annual steps via <code>time_frac</code>; annual rates converted per period</td>
+            <td>One year</td>
+            <td>One year. Annual rates are converted with <code>time_frac</code>, because a year has 365 or 366 days</td>
           </tr>
           <tr>
             <td>Decrements</td>
@@ -465,11 +466,11 @@
         </div>
         <div class="concept-card">
           <h4>Guaranteed value (GV)</h4>
-          <p>Optional floor tracked when <code>Is_Guaranteed = 1</code>. Capitalized at the same rate <em>r</em> in MVP; guarantee mechanics can be extended later.</p>
+          <p>Optional floor tracked when <code>Is_Guaranteed = 1</code>. Capitalized at the same rate <em>r</em> in MVP, but not used in any payout: a policy is always paid its MV. Guarantee mechanics can be extended later.</p>
         </div>
         <div class="concept-card">
           <h4>Single pool</h4>
-          <p>All policies share one asset mix. Portfolio return <em>r</em> = After-growth MV ÷ previous End MV − 1, already computed on the asset side.</p>
+          <p>All policies share one asset mix. Portfolio return <em>r</em> = (After-growth MV + dividends + coupons + repaid notionals) ÷ previous End MV − 1, already computed on the asset side.</p>
         </div>
         <div class="concept-card">
           <h4>Stochastic decrements</h4>
@@ -481,11 +482,11 @@
         </div>
         <div class="concept-card">
           <h4>time_frac</h4>
-          <p>Elapsed year fraction between dates. Annual premium growth, admin fee, lapse, and mortality rates are converted to the actual period length.</p>
+          <p>Elapsed year fraction between dates. Annual premium growth, admin fee, lapse, and mortality rates are converted to the actual period length. The portfolio return <em>r</em> is already the return of the whole period.</p>
         </div>
         <div class="concept-card">
           <h4>Random seed</h4>
-          <p>Fixed <code>random_seed</code> in Parameters.csv ensures reproducible sampling across runs with identical inputs.</p>
+          <p>Fixed <code>random_seed</code> in Parameters.csv ensures reproducible sampling across runs with identical inputs. The seed of each period is <code>random_seed</code> plus the number of the period, so seeds that are close to each other reuse the same numbers in different years. Policies sold during the run have a separate sequence.</p>
         </div>
       </div>
 
@@ -551,7 +552,7 @@
         </tbody>
       </table>
 
-      <h3>4.3 mortality.csv (existing file)</h3>
+      <h3>4.3 mortality.csv</h3>
       <table>
         <thead><tr><th>Column</th><th>Description</th></tr></thead>
         <tbody>
@@ -577,8 +578,8 @@
       <table>
         <thead><tr><th>Parameter</th><th>Example</th><th>Description</th></tr></thead>
         <tbody>
-          <tr><td>random_seed</td><td>42</td><td>Integer seed for reproducible per-policy mortality and lapse draws</td></tr>
-          <tr><td>liability_mode</td><td>unit_linked</td><td><code>cashflow</code> (default) or <code>unit_linked</code></td></tr>
+          <tr><td>random_seed</td><td>42</td><td>Integer seed for reproducible per-policy mortality and lapse draws. For independent runs, choose seeds that are further apart than the number of projection years</td></tr>
+          <tr><td>liability_mode</td><td>unit_linked</td><td><code>cashflow</code> or <code>unit_linked</code>. Required, there is no default</td></tr>
         </tbody>
       </table>
 
@@ -616,12 +617,13 @@
       <h2>5. Position in the ALM main loop</h2>
       <p>
         Unit-linked processing runs <strong>after</strong> portfolio mark-to-market growth and
-        <strong>before</strong> proportional <code>trade()</code> — the same slot as the placeholder
-        comments in <code>main.py</code>.
+        <strong>before</strong> proportional <code>trade()</code>. After <code>trade()</code>, the model
+        rebalances to the strategic asset allocation bands, and buys newly issued bonds where it needs
+        more bonds than it holds.
       </p>
 
       <figure class="diagram-wrap">
-        <svg viewBox="0 0 700 90" width="100%" role="img" aria-label="Main loop timeline">
+        <svg viewBox="0 0 805 90" width="100%" role="img" aria-label="Main loop timeline">
           <rect x="10" y="30" width="85" height="40" rx="6" fill="#f1f5f9" stroke="#94a3b8"/>
           <text x="52" y="55" text-anchor="middle" font-size="9">Carry forward</text>
           <rect x="105" y="30" width="95" height="40" rx="6" fill="#f1f5f9" stroke="#94a3b8"/>
@@ -634,12 +636,15 @@
           <text x="370" y="62" text-anchor="middle" font-size="9" font-weight="600" fill="#0f766e">period</text>
           <rect x="435" y="30" width="85" height="40" rx="6" fill="#f1f5f9" stroke="#94a3b8"/>
           <text x="477" y="55" text-anchor="middle" font-size="9">trade()</text>
-          <rect x="530" y="30" width="85" height="40" rx="6" fill="#f1f5f9" stroke="#94a3b8"/>
-          <text x="572" y="55" text-anchor="middle" font-size="9">Log summary</text>
-          <polygon points="625,50 640,42 640,58" fill="#0d9488"/>
-          <text x="655" y="55" font-size="9" fill="#64748b">next period</text>
+          <rect x="530" y="30" width="100" height="40" rx="6" fill="#f1f5f9" stroke="#94a3b8"/>
+          <text x="580" y="50" text-anchor="middle" font-size="8">Rebalance to bands</text>
+          <text x="580" y="62" text-anchor="middle" font-size="8">&amp; buy new bonds</text>
+          <rect x="640" y="30" width="85" height="40" rx="6" fill="#f1f5f9" stroke="#94a3b8"/>
+          <text x="682" y="55" text-anchor="middle" font-size="9">Log summary</text>
+          <polygon points="735,42 735,58 750,50" fill="#0d9488"/>
+          <text x="755" y="53" font-size="9" fill="#64748b">next year</text>
         </svg>
-        <figcaption>Modelling period (any length) — UL block highlighted between growth and trading</figcaption>
+        <figcaption>One modelling period (one year), with the unit-linked block highlighted between growth and trading</figcaption>
       </figure>
 
       <div class="callout">
@@ -653,14 +658,16 @@
     <section id="pipeline">
       <h2>6. Per-period calculation pipeline</h2>
       <p>
-        Let <em>r</em> = annual portfolio return rate and <code>time_frac = (current_date − previous_date).days / 365.25</code>.
+        Let <em>r</em> = the return of the portfolio over the period: the market value after growth plus the dividends,
+        coupons and repaid notionals of the period, divided by the market value at the end of the previous period, minus 1.
+        It is the <code>Portfolio return</code> in <code>Results.csv</code>. It covers the whole period, so it is applied once.
+        Annual fund parameters are converted via <code>time_frac = (current_date − previous_date).days / 365.25</code>.
         Steps run after growth, before <code>trade()</code>. Mortality is sampled before lapse (survivors only).
-        Period portfolio return in summary = (1 + <em>r</em>)<sup>time_frac</sup> − 1. Annual fund parameters are converted via <code>time_frac</code>.
       </p>
 
       <div class="formula-card">
         <span class="step-num">1</span><h4>Capitalize</h4>
-        <div class="formula">MV ← MV × (1 + r)<sup>time_frac</sup> &nbsp;&nbsp;|&nbsp;&nbsp; GV ← GV × (1 + r)<sup>time_frac</sup> if guaranteed</div>
+        <div class="formula">MV ← MV × (1 + r) &nbsp;&nbsp;|&nbsp;&nbsp; GV ← GV × (1 + r) if guaranteed</div>
       </div>
       <div class="formula-card">
         <span class="step-num">2</span><h4>Premiums and entry fee</h4>
@@ -679,7 +686,7 @@
       <div class="formula-card">
         <span class="step-num">4</span><h4>Mortality sampling (stochastic)</h4>
         <div class="formula">For each active policy: q<sub>annual</sub> ← mortality_table[sex, age] &nbsp;;&nbsp; q<sub>period</sub> ← 1 − (1 − q<sub>annual</sub>)<sup>time_frac</sup><br>
-        Draw u ~ Uniform(0,1) using random_seed. If u &lt; q<sub>period</sub>: bank_account −= MV ; remove policy. Else: keep MV unchanged.</div>
+        Draw u ~ Uniform(0,1) from the sequence of the period (seed = random_seed + number of the period, counted from 0). If u &lt; q<sub>period</sub>: bank_account −= MV ; remove policy. Else: keep MV unchanged.</div>
       </div>
       <div class="formula-card">
         <span class="step-num">5</span><h4>Lapse sampling (survivors only)</h4>
@@ -705,16 +712,16 @@
           <text x="260" y="30" text-anchor="middle" font-size="11" font-weight="600">Active policy</text>
           <line x1="260" y1="42" x2="260" y2="58" stroke="#64748b" marker-end="url(#arrow)"/>
           <rect x="170" y="58" width="180" height="28" rx="4" fill="#f1f5f9" stroke="#94a3b8"/>
-          <text x="260" y="76" text-anchor="middle" font-size="10">1. Capitalize MV × (1+r)^time_frac</text>
+          <text x="260" y="76" text-anchor="middle" font-size="10">1. Capitalize MV × (1 + r)</text>
           <line x1="260" y1="86" x2="260" y2="102" stroke="#64748b" marker-end="url(#arrow)"/>
-          <rect x="150" y="102" width="220" height="28" rx="4" fill="#f1f5f9" stroke="#94a3b8"/>
+          <rect x="135" y="102" width="250" height="28" rx="4" fill="#f1f5f9" stroke="#94a3b8"/>
           <text x="260" y="120" text-anchor="middle" font-size="10">2. Gross prem → bank; entry fee: bank → company</text>
           <line x1="260" y1="130" x2="260" y2="146" stroke="#64748b" marker-end="url(#arrow)"/>
           <rect x="155" y="146" width="210" height="28" rx="4" fill="#e0e7ff" stroke="#6366f1"/>
           <text x="260" y="164" text-anchor="middle" font-size="10">3. Admin fee: bank → company_account</text>
           <line x1="260" y1="174" x2="260" y2="190" stroke="#64748b" marker-end="url(#arrow)"/>
           <polygon points="260,190 310,210 260,230 210,210" fill="#fef3c7" stroke="#f59e0b"/>
-          <text x="260" y="214" text-anchor="middle" font-size="9">u &lt; q<sub>x</sub>?</text>
+          <text x="260" y="214" text-anchor="middle" font-size="9">u &lt; q<tspan font-size="7" dy="2">period</tspan><tspan dy="-2">?</tspan></text>
           <line x1="310" y1="210" x2="380" y2="210" stroke="#dc2626" marker-end="url(#arrow)"/>
           <text x="340" y="202" font-size="9" fill="#dc2626">yes</text>
           <rect x="385" y="192" width="120" height="36" rx="4" fill="#fee2e2" stroke="#ef4444"/>
@@ -742,20 +749,20 @@
 
       <figure class="diagram-wrap">
         <svg viewBox="0 0 480 300" width="100%" role="img" aria-label="MV waterfall chart fees only">
-          <text x="70" y="25" text-anchor="middle" font-size="10" fill="#64748b">Start</text>
           <rect x="40" y="40" width="60" height="180" fill="#94a3b8" rx="3"/>
-          <text x="70" y="32" text-anchor="middle" font-size="11" font-weight="600">100k</text>
-          <text x="150" y="25" text-anchor="middle" font-size="10" fill="#64748b">+5% cap</text>
-          <rect x="120" y="32" width="60" height="188" fill="#0d9488" rx="3"/>
-          <text x="150" y="24" text-anchor="middle" font-size="10" font-weight="600">105k</text>
-          <text x="230" y="25" text-anchor="middle" font-size="10" fill="#64748b">+net prem</text>
-          <rect x="200" y="28" width="60" height="192" fill="#0d9488" rx="3"/>
-          <text x="230" y="20" text-anchor="middle" font-size="10" font-weight="600">109.9k</text>
-          <text x="310" y="25" text-anchor="middle" font-size="10" fill="#64748b">−admin</text>
-          <rect x="280" y="30" width="60" height="190" fill="#0d9488" rx="3"/>
-          <text x="310" y="22" text-anchor="middle" font-size="10" font-weight="600">109.4k</text>
+          <text x="70" y="34" text-anchor="middle" font-size="10" font-weight="600">100.0k</text>
+          <text x="70" y="233" text-anchor="middle" font-size="10" fill="#64748b">Start</text>
+          <rect x="120" y="31" width="60" height="189" fill="#0d9488" rx="3"/>
+          <text x="150" y="25" text-anchor="middle" font-size="10" font-weight="600">105.0k</text>
+          <text x="150" y="233" text-anchor="middle" font-size="10" fill="#64748b">+5% return</text>
+          <rect x="200" y="22" width="60" height="198" fill="#0d9488" rx="3"/>
+          <text x="230" y="16" text-anchor="middle" font-size="10" font-weight="600">110.0k</text>
+          <text x="230" y="233" text-anchor="middle" font-size="10" fill="#64748b">+net premium</text>
+          <rect x="280" y="23" width="60" height="197" fill="#0d9488" rx="3"/>
+          <text x="310" y="17" text-anchor="middle" font-size="10" font-weight="600">109.4k</text>
+          <text x="310" y="233" text-anchor="middle" font-size="10" fill="#64748b">−admin fee</text>
           <line x1="30" y1="220" x2="360" y2="220" stroke="#e2e8f0"/>
-          <text x="200" y="248" text-anchor="middle" font-size="11" fill="#64748b">End MV = 109,400 if policy survives</text>
+          <text x="190" y="252" text-anchor="middle" font-size="11" fill="#64748b">End MV = 109,448 if policy survives</text>
           <text x="70" y="268" font-size="9" fill="#6366f1">entry fee 102 → company</text>
           <text x="230" y="268" font-size="9" fill="#6366f1">admin fee 550 → company</text>
           <text x="70" y="282" font-size="9" fill="#16a34a">gross prem → bank; net → MV; both fees: bank → company</text>
@@ -881,7 +888,7 @@
       <h2>10. Liability mode switch</h2>
       <p>
         A run parameter <code>liability_mode</code> in <code>Parameters.csv</code> selects which
-        liability path is active. Default is <code>cashflow</code> so existing runs are unchanged.
+        liability path is active. Every run needs the row, and there is no default.
       </p>
 
       <figure class="diagram-wrap">
@@ -895,7 +902,7 @@
 
           <rect x="20" y="80" width="120" height="50" rx="6" fill="#eef2ff" stroke="#6366f1"/>
           <text x="80" y="102" text-anchor="middle" font-size="11" font-weight="600">cashflow</text>
-          <text x="80" y="118" text-anchor="middle" font-size="9" fill="#64748b">default · static CSV</text>
+          <text x="80" y="118" text-anchor="middle" font-size="9" fill="#64748b">static CSV files</text>
 
           <rect x="180" y="80" width="120" height="50" rx="6" fill="#ccfbf1" stroke="#0d9488"/>
           <text x="240" y="102" text-anchor="middle" font-size="11" font-weight="600">unit_linked</text>
@@ -920,9 +927,9 @@
     <!-- 11. Reconciliation -->
     <section id="reconciliation">
       <h2>11. Reconciliation checks</h2>
-      <p>When implemented, these identities should hold each period (within rounding tolerance):</p>
+      <p>These identities hold in every period (within rounding tolerance):</p>
       <ul>
-        <li><strong>Reserve bridge:</strong> Δ(UL reserve) reflects capitalization + net premiums − admin fees on survivors, minus full MV of liquidated policies (not proportional q × MV), plus the opening MV of new policies</li>
+        <li><strong>Reserve bridge:</strong> Δ(UL reserve) reflects capitalization + net premiums − admin fees on every policy in force (charged before deaths and lapses), minus full MV of liquidated policies (not proportional q × MV), plus the opening MV of new policies</li>
         <li><strong>t₀ consistency:</strong> UL reserve at modelling date = sum of uploaded in-force MV values</li>
         <li><strong>Fund cash bridge:</strong> Start cash + asset cash flows + gross UL premiums + initial premiums − entry and admin fees − liquidation payouts + trade effect ≈ End cash</li>
         <li><strong>Company account bridge:</strong> closing = opening + entry fees + admin fees</li>
@@ -967,7 +974,7 @@
           <tr><td>Lifecycle fund migration</td><td>Future</td><td>Transition age, per-fund asset buckets</td></tr>
           <tr><td>Full RESERVE() DCF</td><td>Future</td><td>Yield curve + future CF projection</td></tr>
           <tr><td>Company account payouts</td><td>Future</td><td>Company account currently accumulates only</td></tr>
-          <tr><td>Morbidity / retirement</td><td>Future</td><td>SocietyClass stubs exist</td></tr>
+          <tr><td>Morbidity / retirement</td><td>Future</td><td>MVP: only the mortality table is used</td></tr>
           <tr><td>Multi-fund asset allocation</td><td>Future</td><td>MVP: single pooled portfolio</td></tr>
         </tbody>
       </table>

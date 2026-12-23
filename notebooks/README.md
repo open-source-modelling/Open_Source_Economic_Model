@@ -23,7 +23,7 @@ The [`Documentation/`](../Documentation/) directory contains the maintained meth
 
 ## Notebook inputs
 
-[`data/notebooks.ini`](data/notebooks.ini) has the same sections and keys as `ALM.ini`, and names the files in [`data/Input/`](data/Input/), a small input set built from the live `Input/` folder of 4 November 2026:
+[`data/notebooks.ini`](data/notebooks.ini) has the same sections and keys as `ALM.ini`, except for `[INTERMEDIATE]`, which a run does not use. It names the files in [`data/Input/`](data/Input/), a small input set built from the live `Input/` folder of 4 November 2026:
 
 | File | Contents |
 | --- | --- |

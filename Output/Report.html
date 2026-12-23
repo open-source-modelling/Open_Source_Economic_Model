@@ -271,9 +271,9 @@ function flowRows(rows) {
 
 function tradeText(i) {
   const before = D.cash_before_trade[i], invested = D.total[i] - before, end = fmt(D.cash[i]);
-  if (invested <= 0 && i === LAST) return 'End of the run: every position is sold and ' + end + ' is left in cash.';
   if (invested <= 0) return 'No investments are left to trade. Cash ends at ' + end + '.';
   if (Math.abs(before) < 1) return 'Cash is already at zero, so nothing is traded.';
+  if (before > 0 && i === LAST) return 'Cash rises to ' + signed(before) + '. On the last date of the run <code>trade()</code> does not invest a surplus, so cash ends at ' + end + '.';
   const share = Math.abs(before) / invested * 100;
   return before < 0
     ? 'Cash falls to ' + fmt(before) + ', so <code>trade()</code> sells ' + Math.min(100, share).toFixed(1) + '% of every holding. Cash ends at ' + end + '.'

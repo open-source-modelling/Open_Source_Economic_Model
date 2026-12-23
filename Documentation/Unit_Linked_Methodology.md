@@ -6,15 +6,17 @@ Single-pool unit-linked pension model for OSEM MVP. All policies share the same 
 Policy account values (`MV`) are tracked separately from the asset book; reserve equals the sum of
 **active** policy `MV` after stochastic decrements.
 
-Modelling periods are **not required to be exactly one year**. The same `time_frac` used on the
-asset side applies to liability steps:
+A run moves forward **one year at a time**. A year has 365 or 366 days, so its length in years,
+`time_frac`, is close to 1 but not exactly 1. The liability steps use the same `time_frac` as the
+asset side:
 
 ```
 time_frac = (current_date − previous_date).days / 365.25
 ```
 
 Fund parameters (`premium_growth`, `admin_fee`, `lapse_rate`) and mortality rates `q` are defined
-on an annual basis and converted to the elapsed period using `time_frac` (see formulas below).
+on an annual basis and converted to the elapsed period using `time_frac` (see formulas below). The
+portfolio return `r` is not an annual rate. It is already the return of the whole period.
 
 Visual guide: [`Unit_Linked_Methodology.html`](Unit_Linked_Methodology.html)
 
@@ -41,7 +43,7 @@ Both fees are paid out of `bank_account` before trading, and `company_account` i
 
 Executed **after** portfolio mark-to-market growth and **before** `trade()`:
 
-1. Capitalize `MV` (and `GV` if guaranteed) by `(1 + r)^time_frac`
+1. Capitalize `MV` (and `GV` if guaranteed) by `(1 + r)`
 2. Grow gross premium; credit full gross to `bank_account`; move the entry fee (gross − net) from `bank_account` to `company_account`; allocate net to `MV`
 3. Deduct admin fee from `MV`; move it from `bank_account` to `company_account`
 4. Mortality sampling (stochastic, all active policies)
@@ -51,11 +53,18 @@ Executed **after** portfolio mark-to-market growth and **before** `trade()`:
 
 ## Formulas
 
-Let `r` = annual portfolio return rate (same economic basis as asset-side growth) and
-`time_frac = (current_date − previous_date).days / 365.25`. The period portfolio return
-reported in summary is `(1 + r)^time_frac − 1`.
+Let `time_frac = (current_date − previous_date).days / 365.25`, and let `r` = the return of the
+portfolio over the period:
 
-**Capitalize:** `MV ← MV × (1 + r)^time_frac`; if guaranteed: `GV ← GV × (1 + r)^time_frac`.
+```
+r = (market value after growth + dividends + coupons + repaid notionals)
+    / market value at the end of the previous period − 1
+```
+
+It is the `Portfolio return` in `Results.csv`. It covers the whole period, so it is applied once and
+not raised to the power `time_frac`.
+
+**Capitalize:** `MV ← MV × (1 + r)`; if guaranteed: `GV ← GV × (1 + r)`.
 
 **Premium and entry fee (step 2):**
 ```
@@ -81,7 +90,8 @@ bank_account −= admin_fee_cash
 company_account += admin_fee_cash
 ```
 
-**Mortality (stochastic, period-scaled):** For each active policy, using `random_seed`:
+**Mortality (stochastic, period-scaled):** For each active policy, using the period's random numbers
+(see [Random seed](#random-seed)):
 ```
 age ← floor((current_date − birth_date).days / 365.25)
 q_annual ← mortality_table[sex, age]
@@ -139,6 +149,13 @@ policy. The same set is sold each time. A file with only the header row sells no
 `Parameters.csv` includes `random_seed` (integer). Same seed and inputs produce identical
 death/lapse outcomes across runs.
 
+Every period starts its own sequence of random numbers. For the opening policies its seed is
+`random_seed` plus the number of the period, counted from 0. So a run with seed 43 uses the numbers
+of a run with seed 42 again, one year earlier. To compare independent runs, choose seeds that are
+further apart than the number of projection years. The policies sold during the run have a separate
+sequence in every period, whose seed is a text made from `random_seed` and the number of the period,
+so seeds that are close to each other do not share numbers there.
+
 ## Cash and reporting sign convention
 
 | Flow | Destination | Summary column | Sign |
@@ -146,7 +163,7 @@ death/lapse outcomes across runs.
 | Gross premium (yearly) | `bank_account` | UL gross premium cash flow | Positive |
 | Initial premium of new policies | `bank_account` | UL new business premium cash flow | Positive |
 | Entry fee, on yearly and initial premiums | `bank_account` → `company_account` | UL entry fee cash flow | Positive |
-| Net premium (to MV) | — (MV only) | UL net premium allocated | — |
+| Net premium (to MV) | — (MV only) | — (not a column of `Results.csv`) | — |
 | Admin fee | `bank_account` → `company_account` | UL admin fee cash flow | Positive |
 | Death liquidation | `bank_account` debit | UL mortality cash flow | Negative |
 | Surrender liquidation | `bank_account` debit | UL lapse cash flow | Negative |
@@ -159,7 +176,7 @@ Every column covers all policies, including those sold during the run.
 
 ## Reconciliation checks
 
-- Reserve bridge: changes reflect capitalization, net premiums, admin fees on survivors, full MV removals, and the opening MV of new policies
+- Reserve bridge: changes reflect capitalization, net premiums, admin fees on every policy in force (charged before deaths and lapses), full MV removals, and the opening MV of new policies
 - t0 reserve = sum of uploaded in-force MV
 - Fund cash bridge: start + asset CFs + gross premiums + initial premiums − entry and admin fees − liquidations + trade ≈ end
 - Company account bridge: closing = opening + entry fees + admin fees

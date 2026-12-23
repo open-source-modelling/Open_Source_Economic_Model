@@ -17,8 +17,8 @@ class TotalReturnIndex:
     return, less the index's own annual fee (see net_growth_rate).
 
     The NACE sector code is a label for now: like spread_sector on equities and corporate bonds,
-    it does not change the valuation yet. Nor does the sector, the coarser grouping that
-    allocation limits will be set on.
+    it does not change the valuation yet. Nor does the sector, the coarser grouping whose weight
+    the strategic asset allocation bands can limit.
     """
     asset_id: str  # Any unique text, such as XXIX00000011 for an illustrative index
     nace: str  # NACE sector code of the index, such as K for financials; a label for now

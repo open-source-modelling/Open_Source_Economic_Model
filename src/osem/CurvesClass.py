@@ -88,15 +88,21 @@ class Curves:
         """
         Calculate the projected spot curve from the 1-year forward curve. Each column represents
         the spot curve starting 1 year later than the previous column. Calling this function populates
-        the r_obs and m_obs property of the instance with the projected yields and maturities. The projection is done for
-        n_year years.
+        the r_obs and m_obs property of the instance with the projected yields and maturities.
 
         Parameters
         ----------
         self: Curves class instance
             The Curves class instance with populated fwd_rates
         n_years: int
-            The number of required yearly projections. (Ex. n_year = 2 will generate a 3 column dataframe (Year 0, 1, and 2))
+            The number of yearly curves, including the one at the modelling date (year 0), which is
+            always calculated. Ex. n_years = 2 gives two columns, for years 0 and 1
+
+        Returns
+        -------
+        str | None
+            The text "N should be greater than 0" if n_years is negative, in which case nothing is
+            calculated, otherwise None
         """
 
         if n_years<0:
@@ -122,8 +128,8 @@ class Curves:
     def calibrate_projected(self, n_years: int, ini_guess: float, end: float, max_iter: int) -> None:
         """
         Takes the projected yield curve from the m_obs and r_obs properties and uses the bisection algorithm
-        to calibrate the alpha parameter if the Smith &Wilson algorithm. The calibration is done on the first
-        n_years calibrations. The maximum number of iterations per each calibration is set by n_iter.
+        to calibrate the alpha parameter of the Smith & Wilson algorithm. The calibration is done on the first
+        n_years curves. The maximum number of iterations per each calibration is set by max_iter.
         
         The optimal value of the parameter alpha is saved into the alpha property.
 
@@ -136,10 +142,11 @@ class Curves:
             The Curves class instance with populated ufr, tau, precision, r_obs and m_obs,
         
         n_years: int
-            The number of required yearly projections
+            The number of yearly curves to calibrate, including the one at the modelling date
+            (year 0). Ex. n_years = 2 calibrates years 0 and 1
 
         ini_guess: float
-            Initial guess of the parameter alpha in the calibration
+            Lower limit of the parameter alpha in the calibration
 
         end: float
             Upper limit of the parameter alpha in the calibration
@@ -147,6 +154,14 @@ class Curves:
         max_iter: int
             Maximum number of iteration of the calibration (bisection) algorithm 
 
+        Returns
+        -------
+        None
+
+        Raises
+        ------
+        ValueError
+            If no alpha up to end meets the tolerance tau (see bisection_alpha)
         """
 
         ufr = self.ufr
@@ -362,17 +377,16 @@ class Curves:
             Representing the distance between ufr input and the maximum allowed discrepancy tau 
 
         Example of use:
+            >>> import datetime
             >>> import numpy as np
-            >>> from sw_calibrate import sw_calibrate as sw_calibrate
-            >>> from sw_extrapolate import sw_extrapolate as sw_extrapolate
-            >>> m_obs = np.transpose(np.array([1, 2, 4, 5, 6, 7]))
-            >>> r_obs =  np.transpose(np.array([0.01, 0.02, 0.03, 0.032, 0.035, 0.04]))
-            >>> alfa = 0.15
-            >>> ufr = 0.04
-            >>> precision = 0.0000000001
-            >>> tau = 0.0001
-            >>> g_alfa(m_obs, r_obs, ufr, alfa, tau)
-            [Out] -8.544212205612438e-05
+            >>> from osem.CurvesClass import Curves
+            >>> curves = Curves(ufr=0.04, precision=1e-10, tau=0.0001,
+            ...                 initial_date=datetime.date(2026, 9, 30), country="Slovenia")
+            >>> m_obs = np.array([1, 2, 4, 5, 6, 7])
+            >>> r_obs = np.array([0.01, 0.02, 0.03, 0.032, 0.035, 0.04])
+            >>> gap = curves.g_alfa(m_obs, r_obs, ufr=0.04, alpha=0.15, tau=0.0001)
+            >>> round(float(gap), 10)
+            -8.54421e-05
 
         For more information see https://www.eiopa.europa.eu/sites/default/files/risk_free_interest_rate/12092019-technical_documentation.pdf
         
@@ -408,29 +422,32 @@ class Curves:
         tau: float
             1 x 1 floating number representing the allowed difference between ufr and actual curve. Ex. Tau = 0.00001
         precision: float
-            1 x 1 floating number representing the precision of the calculation. Higher the precision, more accurate the estimation of the root
+            1 x 1 floating number representing the stopping tolerance: the search ends when alpha is known to within precision. The smaller the number, the more accurate the estimation of the root. Ex. precision = 1e-10
         max_iter: int
             1 x 1 positive integer representing the maximum number of iterations allowed. This is to prevent an infinite loop in case the method does not converge to a solution         
         
         Returns
         -------
-        float
-            representing the optimal value of the parameter alpha 
+        float | None
+            representing the optimal value of the parameter alpha: the smallest one in the interval for which the gap is within tau. None if the search has not ended after max_iter iterations
+
+        Raises
+        ------
+        ValueError
+            If the gap is still above tau at x_end, so that no alpha in the interval meets the tolerance
 
         Example of use:
+            >>> import datetime
             >>> import numpy as np
-            >>> from sw_calibrate import sw_calibrate as sw_calibrate
-            >>> m_obs = np.transpose(np.array([1, 2, 4, 5, 6, 7]))
-            >>> r_obs =  np.transpose(np.array([0.01, 0.02, 0.03, 0.032, 0.035, 0.04]))
-            >>> x_start = 0.05
-            >>> x_end = 0.5
-            >>> max_iter = 1000
-            >>> alfa = 0.15
-            >>> ufr = 0.042
-            >>> precision = 0.0000000001
-            >>> tau = 0.0001
-            >>> bisection_alpha(x_start, x_end, m_obs, r_obs, ufr, tau, precision, max_iter)
-            [Out] 0.11549789285636511
+            >>> from osem.CurvesClass import Curves
+            >>> curves = Curves(ufr=0.04, precision=1e-10, tau=0.0001,
+            ...                 initial_date=datetime.date(2026, 9, 30), country="Slovenia")
+            >>> m_obs = np.array([1, 2, 4, 5, 6, 7])
+            >>> r_obs = np.array([0.01, 0.02, 0.03, 0.032, 0.035, 0.04])
+            >>> alpha = curves.bisection_alpha(x_start=0.05, x_end=0.5, m_obs=m_obs, r_obs=r_obs, ufr=0.04,
+            ...                                tau=0.0001, precision=1e-10, max_iter=1000)
+            >>> round(float(alpha), 6)
+            0.115498
 
         For more information see https://www.eiopa.europa.eu/sites/default/files/risk_free_interest_rate/12092019-technical_documentation.pdf and https://en.wikipedia.org/wiki/Bisection_method
         

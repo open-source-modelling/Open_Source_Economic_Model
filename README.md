@@ -42,10 +42,11 @@ The development of the OSEM model is still very much an ongoing project. However
 Specific deep dives into topics related to the methodology are available as Jupyter notebooks or PDFs in the [`notebooks/`](notebooks/) directory:
  - Yield-curve calibration/projection [Term structure example]
  - Equity pricing [Equity pricing example]
- - Fixed income pricing [Bond pricing example]
+ - Corporate bond pricing [Bond pricing example]
+ - Government bond pricing [Government bond pricing example]
  - Total return indices [Total return index example]
  - Unit-linked liabilities [Unit-linked example]
- - Trading and rebalancing [Trading example]
+ - Proportional trading, which keeps the cash balance at zero [Trading example]
  - Summary charts [Summary charts example]
 
 See the [`notebooks/README.md`](notebooks/README.md) index for the notebook categories and guidance on adding new exploratory work.
@@ -69,7 +70,7 @@ This installs `osem` in editable mode (from `pyproject.toml`, `src`-layout) alon
 osem
 ```
 
-Results are written to `Output/Results.csv`, including the market value of each sector at every date. The newly issued bonds that the model bought are listed in `Output/New_Bonds.csv`, and unit-linked runs also write each policy's path to `Output/UL_Policy_History.csv`.
+Results are written to `Output/Results.csv`, including the market value of each sector at every date. The newly issued bonds that the model bought are listed in `Output/New_Bonds.csv`, and the allocation bands that the run used in `Output/Allocation_Bands.csv`. Unit-linked runs also write each policy's path to `Output/UL_Policy_History.csv`.
 
 Strategic asset allocation bands go in `Input/Allocation_Bands.csv`: a minimum and maximum weight for any asset class (`Equity`, `Corporate_Bond`, `Government_Bond`, `Total_Return_Index`) or sector, as a share of the invested assets. Every year, after the cash is invested or raised, the model sells what is above its band and buys what is below it, back to the band edge, trading as little as it can. A file with only its header row sets no bands.
 
@@ -81,7 +82,7 @@ Every run also creates `Output/Report.html`. Open it in a browser to see how the
 python -c "from osem.ReportClass import create_report; create_report('Output')"
 ```
 
-A simple summary of what goes into the run and what are the outputs can be found in the [Summary pdf]
+Charts of the inputs and results of a smaller run can be found in the [Summary pdf]. It uses the small portfolio of the notebooks, over 50 years and in `cashflow` mode, so its figures differ from the example above.
 
 [Summary pdf]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/examples/summary_charts.pdf
 
@@ -99,6 +100,7 @@ Send us an email at gregor@osmodelling.com with feedback, comments, ideas on wha
 [Term structure example]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/risk_free_curve_projection.pdf
 [Equity pricing example]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/equity_pricing.pdf
 [Bond pricing example]: https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/bond_pricing.pdf
+[Government bond pricing example]: https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/government_bond_pricing.pdf
 [Total return index example]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/total_return_index.pdf
 [Unit-linked example]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/unit_linked.pdf
 [Trading example]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/trading.pdf

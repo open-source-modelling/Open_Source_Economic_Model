@@ -34,6 +34,11 @@ class Society:
         -------
         float
             Annual mortality probability in [0, 1].
+
+        Raises
+        ------
+        ValueError
+            If the rate in the table is not from 0 to 1.
         """
         table = self.mortality_female if is_female else self.mortality_male
         min_age = int(table.index.min())
