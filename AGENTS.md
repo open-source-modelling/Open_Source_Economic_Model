@@ -455,7 +455,7 @@ Do not introduce PascalCase or camelCase for a new function or method, even to v
 | Total return indices | `Input/Index_Portfolio.csv` (`indices` in `ALM.ini`): 15 illustrative indices, one for each NACE section from A to N and Q, with dummy ids `XXIX…`, each worth about 400,000 at the modelling date (6.0 million in all), with total return rates of 4% to 8% a year. `Index_Fee` is each index's own annual fee as a share of the position's value, 0.25% to 0.6%. `Market_Price` is the index level at the modelling date. `Sector` follows the index's NACE section and name, such as Industrials for manufacturing (C). `Index_Name` is for reference; the loader does not read it |
 | EIOPA curves | `Input/Param_no_VA.csv`, `Input/Curves_no_VA.csv` (paths in `Settings`) |
 | Sector spreads | `Input/Sector_Spread.csv` (configured in `ALM.ini`; not yet used in main loop) |
-| Liabilities | `Input/Liability_Cashflow.csv` (`cashflow` mode) |
+| Liabilities | `Input/Liability_Cashflow.csv` (`cashflow` mode): 306 illustrative payments, about one a month from September 2023 to July 2049, up to 2 million each and 296.4 million in all. The original payments were multiplied by 20,000, so that a `cashflow` run pays out about as much as a `unit_linked` run pays for deaths and lapses (299.8 million over 30 years). At the modelling date they are worth about 189 million on the risk-free curve, and the unit-linked policies 184.1 million |
 | Unit-linked policies / fund | `Input/Unit_Linked_Policies.csv`, `Input/Unit_Linked_Fund.csv` (`unit_linked` mode) |
 | Mortality | `Input/mortality.csv` (used in `unit_linked` mode via `Society`) |
 | Output | `Output/Results.csv` (`summary_df`). The files in `Output/` are committed, with the results of a run on the live inputs |
