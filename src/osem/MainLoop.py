@@ -14,7 +14,7 @@ from osem.BondClasses import BondPortfolio, FixedCouponBond, bonds_by_asset_id
 from osem.SectorClass import Sector
 from osem.SocietyClass import Society
 from osem.LiabilityClasses import Liability
-from osem.UnitLinkedClasses import PolicyExit, UnitLinkedFund, UnitLinkedPolicy
+from osem.UnitLinkedClasses import PolicyExit, UnitLinkedFund, UnitLinkedPolicy, UnitLinkedPortfolio
 
 def running_total(values: pd.Series) -> float:
     """
@@ -1137,6 +1137,101 @@ def add_new_bonds(
     )
     bank_account[current_date] -= holdings_market_value(price, units, current_date)
     return bond_tables, bank_account
+
+
+@dataclass(frozen=True)
+class PolicyTables:
+    """
+    The three state tables of a group of unit-linked policies. Every table has one row per
+    policy_id and one column per modelling date, for the same policies in the same order. As in
+    BondTables, the tables are the caller's own DataFrames.
+
+    Parameters
+    ----------
+    mv : pd.DataFrame
+        Market value of each policy.
+    gv : pd.DataFrame
+        Guaranteed value of each policy.
+    premium : pd.DataFrame
+        Yearly premium of each policy.
+    """
+    mv: pd.DataFrame
+    gv: pd.DataFrame
+    premium: pd.DataFrame
+
+
+def add_new_policies(
+    current_date: dt.date,
+    policy_tables: PolicyTables,
+    policies: Dict[int, UnitLinkedPolicy],
+    new_policies: Sequence[UnitLinkedPolicy],
+) -> tuple[PolicyTables, Dict[int, UnitLinkedPolicy]]:
+    """
+    Add policies that are sold at the current date to the policy tables, at their opening values.
+    From the next period on they are like any other policy. The premiums the customers pay on
+    joining are not booked here (see new_business_premium).
+
+    Parameters
+    ----------
+    current_date : date
+        The modelling date on which the customers join.
+    policy_tables : PolicyTables
+        The tables of the policies in force, with a column for current_date.
+    policies : Dict[int, UnitLinkedPolicy]
+        Every policy the tables have held, including those that have since died or lapsed.
+    new_policies : Sequence[UnitLinkedPolicy]
+        The policies to add, such as the output of create_new_policies.
+
+    Returns
+    -------
+    tuple[PolicyTables, Dict[int, UnitLinkedPolicy]]
+        New tables with one more row for each new policy, holding 0 on the dates before it joined,
+        and a new dictionary with the new policies added. Without new policies, both are returned
+        as they are.
+
+    Raises
+    ------
+    ValueError
+        If a new policy has an id that is already in use, or that another new policy has too.
+    """
+    if not new_policies:
+        return policy_tables, policies
+    added: Dict[int, UnitLinkedPolicy] = {}
+    for policy in new_policies:
+        if policy.policy_id in policies or policy.policy_id in added:
+            raise ValueError(f"New policy has a policy id that is already in use: {policy.policy_id}")
+        added[policy.policy_id] = policy
+
+    mv, gv, premium = UnitLinkedPortfolio(added).init_policy_state_to_dataframe(modelling_date=current_date)
+    policy_tables = PolicyTables(
+        mv=_add_rows(policy_tables.mv, mv),
+        gv=_add_rows(policy_tables.gv, gv),
+        premium=_add_rows(policy_tables.premium, premium),
+    )
+    return policy_tables, {**policies, **added}
+
+
+def new_business_rng(random_seed: int, proj_period: int) -> random.Random:
+    """
+    Create the random number sequence for the deaths and lapses of the policies sold during the
+    run. It is separate from the sequence of the opening policies, so that selling new policies
+    does not change which of the opening ones die or lapse.
+
+    Parameters
+    ----------
+    random_seed : int
+        Base seed for reproducible draws, from Parameters.csv.
+    proj_period : int
+        Projection period index, which gives every period its own sequence.
+
+    Returns
+    -------
+    random.Random
+        The seeded random number generator of the period.
+    """
+    # A text seed, as adding a number to random_seed could give the opening policies' sequence of
+    # another period. Python turns the same text into the same sequence on every computer.
+    return random.Random(f"new business {random_seed} {proj_period}")
 
 
 def capitalize_policies(

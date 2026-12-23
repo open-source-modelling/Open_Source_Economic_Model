@@ -328,7 +328,7 @@
       </p>
       <div class="callout">
         <strong>MVP scope:</strong> Single pooled asset portfolio (all policies share the same portfolio
-        return <em>r</em>), in-force policy file at t<sub>0</sub>, <strong>stochastic per-policy decrements</strong>
+        return <em>r</em>), in-force policy file at t<sub>0</sub>, new policies sold on every projection date, <strong>stochastic per-policy decrements</strong>
         (mortality first, then lapse on survivors), <strong>dual cash accounts</strong> (fund
         <code>bank_account</code> vs insurer <code>company_account</code>), entry fee as a fixed
         percentage of gross premium, and a fixed <code>random_seed</code> in <code>Parameters.csv</code>
@@ -357,8 +357,8 @@
         <tbody>
           <tr>
             <td>Input</td>
-            <td>Pre-uploaded dated outflows (<code>Liability_Cashflow.csv</code>)</td>
-            <td>Policy in-force file + fund parameters + mortality table</td>
+            <td>Pre-uploaded dated outflows (<code>Liability_Cashflow.csv</code>) and a fixed premium and payment for new business (<code>Cashflow_New_Business.csv</code>)</td>
+            <td>Policy in-force file + new business file + fund parameters + mortality table</td>
           </tr>
           <tr>
             <td>Reserve</td>
@@ -367,7 +367,7 @@
           </tr>
           <tr>
             <td>Cash flows</td>
-            <td>Fixed at import; expired each period</td>
+            <td>Fixed at import; expired each period. The two new business amounts are the same every period</td>
             <td>Generated dynamically from policy state</td>
           </tr>
           <tr>
@@ -422,7 +422,8 @@
           <!-- Unit-linked path -->
           <text x="10" y="112" font-size="12" font-weight="600" fill="#0d9488">unit_linked mode</text>
           <rect x="10" y="122" width="130" height="36" rx="6" fill="#ccfbf1" stroke="#0d9488"/>
-          <text x="75" y="144" text-anchor="middle" font-size="10" fill="#1e293b">Policies + Fund + Mortality</text>
+          <text x="75" y="138" text-anchor="middle" font-size="9" fill="#1e293b">Policies + New business</text>
+          <text x="75" y="150" text-anchor="middle" font-size="9" fill="#1e293b">+ Fund + Mortality</text>
           <line x1="140" y1="140" x2="175" y2="140" stroke="#64748b" marker-end="url(#arrow)"/>
           <rect x="178" y="122" width="100" height="36" rx="6" fill="#f1f5f9" stroke="#94a3b8"/>
           <text x="228" y="144" text-anchor="middle" font-size="11">ul_mv_df state</text>
@@ -560,7 +561,19 @@
         </tbody>
       </table>
 
-      <h3>4.4 Parameters.csv — random seed</h3>
+      <h3>4.4 Unit_Linked_New_Business.csv (policies sold on every projection date)</h3>
+      <table>
+        <thead><tr><th>Column</th><th>Example</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td>Age</td><td>40</td><td>Age of the customer in whole years on joining</td></tr>
+          <tr><td>Is_Female</td><td>0</td><td>0 or 1, selects the mortality table</td></tr>
+          <tr><td>Premium</td><td>50</td><td>Yearly premium. The first one is paid a year after joining, with a year of premium growth</td></tr>
+          <tr><td>MV</td><td>5000</td><td>Market value the policy opens with, paid for with the initial premium</td></tr>
+        </tbody>
+      </table>
+      <p>One row per policy. The same set is sold every time, and a file with only the header row sells none.</p>
+
+      <h3>4.5 Parameters.csv — random seed</h3>
       <table>
         <thead><tr><th>Parameter</th><th>Example</th><th>Description</th></tr></thead>
         <tbody>
@@ -630,7 +643,8 @@
       </figure>
 
       <div class="callout">
-        In <code>cashflow</code> mode, static liability outflows are expired earlier in the loop (step 2).
+        In <code>cashflow</code> mode, static liability outflows are expired earlier in the loop (step 2), and the
+        fixed premium and payment for new business are booked there too.
         In <code>unit_linked</code> mode, that step is skipped and UL cash flows are generated in step 4 instead.
       </div>
     </section>
@@ -673,8 +687,15 @@
         For each remaining policy: draw u ~ Uniform(0,1). If u &lt; lapse<sub>period</sub>: bank_account −= MV ; remove policy. Else: keep MV unchanged.</div>
       </div>
       <div class="formula-card">
-        <span class="step-num">6</span><h4>Reserve</h4>
-        <div class="formula">UL reserve = Σ MV across <strong>remaining active policies only</strong></div>
+        <span class="step-num">6</span><h4>New policies</h4>
+        <div class="formula">For each row of Unit_Linked_New_Business.csv: initial_premium ← MV / (1 − entry_fee) &nbsp;;&nbsp; entry_fee_cash ← initial_premium − MV<br>
+        bank_account += initial_premium ; bank_account −= entry_fee_cash ; company_account += entry_fee_cash<br>
+        Add a policy with this MV and Premium</div>
+        <p style="font-size:0.85rem;color:var(--text-muted);margin:0.5rem 0 0">New policies join at the end of the period, so their first return, yearly premium, admin fee and chance of death or lapse come in the next one. Assets and reserve both rise by the opening MV, so the surplus does not change when they join. They have their own random draws, so they do not change which of the opening policies die or lapse.</p>
+      </div>
+      <div class="formula-card">
+        <span class="step-num">7</span><h4>Reserve</h4>
+        <div class="formula">UL reserve = Σ MV across <strong>all active policies</strong>, including those sold in the period</div>
       </div>
 
       <h3 id="sampling">Per-policy sampling flow</h3>
@@ -755,7 +776,7 @@
           <tr>
             <td><code>bank_account</code></td>
             <td>Fund / policyholder pool</td>
-            <td>Gross premium inflows</td>
+            <td>Gross premium inflows, initial premiums of new policies</td>
             <td>Entry fee, admin fee, full MV on liquidations</td>
           </tr>
           <tr>
@@ -808,15 +829,17 @@
           <tr><th>Flow</th><th>Destination</th><th>Summary column</th><th>Sign in output</th></tr>
         </thead>
         <tbody>
-          <tr><td>Gross premium</td><td><code>bank_account</code></td><td>UL gross premium cash flow</td><td>Positive</td></tr>
-          <tr><td>Entry fee (gross − net)</td><td><code>bank_account</code> → <code>company_account</code></td><td>UL entry fee cash flow</td><td>Positive</td></tr>
+          <tr><td>Gross premium (yearly)</td><td><code>bank_account</code></td><td>UL gross premium cash flow</td><td>Positive</td></tr>
+          <tr><td>Initial premium of new policies</td><td><code>bank_account</code></td><td>UL new business premium cash flow</td><td>Positive</td></tr>
+          <tr><td>Entry fee, on yearly and initial premiums</td><td><code>bank_account</code> → <code>company_account</code></td><td>UL entry fee cash flow</td><td>Positive</td></tr>
           <tr><td>Net premium (gross − entry fee)</td><td><code>MV</code></td><td>— (not reported as a separate summary column)</td><td>—</td></tr>
           <tr><td>Admin fee</td><td><code>bank_account</code> → <code>company_account</code></td><td>UL admin fee cash flow</td><td>Positive</td></tr>
           <tr><td>Death benefit (liquidation)</td><td><code>bank_account</code> debit</td><td>UL mortality cash flow</td><td>Negative</td></tr>
           <tr><td>Surrender (liquidation)</td><td><code>bank_account</code> debit</td><td>UL lapse cash flow</td><td>Negative</td></tr>
           <tr><td>UL reserve</td><td>—</td><td>UL reserve</td><td>Level (active policies only)</td></tr>
           <tr><td>Company balance</td><td>—</td><td>Company account</td><td>Level</td></tr>
-          <tr><td>Policy counts</td><td>—</td><td>UL policies in force / UL deaths / UL lapses</td><td>Count</td></tr>
+          <tr><td>Policy counts</td><td>—</td><td>UL policies in force / UL deaths / UL lapses / UL new policies</td><td>Count</td></tr>
+          <tr><td>Reserve of the policies sold during the run</td><td>—</td><td>UL new business reserve</td><td>Level (part of UL reserve)</td></tr>
         </tbody>
       </table>
     </section>
@@ -883,10 +906,12 @@
           <text x="400" y="118" text-anchor="middle" font-size="9" fill="#94a3b8">future · not MVP</text>
 
           <rect x="20" y="155" width="120" height="32" rx="4" fill="#f1f5f9" stroke="#94a3b8"/>
-          <text x="80" y="175" text-anchor="middle" font-size="9">Liability_Cashflow.csv</text>
+          <text x="80" y="169" text-anchor="middle" font-size="9">Liability_Cashflow.csv</text>
+          <text x="80" y="181" text-anchor="middle" font-size="9">+ New business CSV</text>
 
           <rect x="160" y="155" width="160" height="32" rx="4" fill="#ccfbf1" stroke="#0d9488"/>
-          <text x="240" y="175" text-anchor="middle" font-size="9">Policies + Fund + Mortality CSVs</text>
+          <text x="240" y="169" text-anchor="middle" font-size="9">Policies + New business</text>
+          <text x="240" y="181" text-anchor="middle" font-size="9">+ Fund + Mortality CSVs</text>
         </svg>
         <figcaption>Decision tree for liability_mode parameter</figcaption>
       </figure>
@@ -897,11 +922,11 @@
       <h2>11. Reconciliation checks</h2>
       <p>When implemented, these identities should hold each period (within rounding tolerance):</p>
       <ul>
-        <li><strong>Reserve bridge:</strong> Δ(UL reserve) reflects capitalization + net premiums − admin fees on survivors, minus full MV of liquidated policies (not proportional q × MV)</li>
+        <li><strong>Reserve bridge:</strong> Δ(UL reserve) reflects capitalization + net premiums − admin fees on survivors, minus full MV of liquidated policies (not proportional q × MV), plus the opening MV of new policies</li>
         <li><strong>t₀ consistency:</strong> UL reserve at modelling date = sum of uploaded in-force MV values</li>
-        <li><strong>Fund cash bridge:</strong> Start cash + asset cash flows + gross UL premiums − entry and admin fees − liquidation payouts + trade effect ≈ End cash</li>
+        <li><strong>Fund cash bridge:</strong> Start cash + asset cash flows + gross UL premiums + initial premiums − entry and admin fees − liquidation payouts + trade effect ≈ End cash</li>
         <li><strong>Company account bridge:</strong> closing = opening + entry fees + admin fees</li>
-        <li><strong>Policy count:</strong> policies in force + deaths + lapses = previous period in force</li>
+        <li><strong>Policy count:</strong> previous period in force + new policies − deaths − lapses = policies in force</li>
         <li><strong>Reproducibility:</strong> identical inputs and <code>random_seed</code> → identical death/lapse outcomes</li>
         <li><strong>Sign consistency:</strong> Benefit columns negative; premium and fee inflow columns positive</li>
       </ul>
@@ -917,11 +942,11 @@
           <circle cx="100" cy="60" r="14" fill="#0d9488"/>
           <text x="100" y="30" text-anchor="middle" font-size="11" font-weight="600" fill="#0f766e">Phase 1 · MVP</text>
           <text x="100" y="95" text-anchor="middle" font-size="9" fill="#64748b">fees · stochastic decrements</text>
+          <text x="100" y="108" text-anchor="middle" font-size="9" fill="#64748b">new business</text>
           <!-- Phase 2 -->
           <circle cx="300" cy="60" r="12" fill="#94a3b8"/>
           <text x="300" y="30" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">Phase 2</text>
-          <text x="300" y="95" text-anchor="middle" font-size="9" fill="#64748b">New business</text>
-          <text x="300" y="108" text-anchor="middle" font-size="9" fill="#64748b">lifecycle fund migration</text>
+          <text x="300" y="95" text-anchor="middle" font-size="9" fill="#64748b">lifecycle fund migration</text>
           <!-- Phase 3 -->
           <circle cx="500" cy="60" r="12" fill="#94a3b8"/>
           <text x="500" y="30" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">Phase 3</text>
@@ -938,7 +963,7 @@
       <table>
         <thead><tr><th>Feature</th><th>Status</th><th>Notes</th></tr></thead>
         <tbody>
-          <tr><td>New business</td><td>Future</td><td>Add policies each period from New_Business.csv</td></tr>
+          <tr><td>Sales that change from year to year</td><td>Future</td><td>MVP: the same policies are sold on every projection date, without selling costs</td></tr>
           <tr><td>Lifecycle fund migration</td><td>Future</td><td>Transition age, per-fund asset buckets</td></tr>
           <tr><td>Full RESERVE() DCF</td><td>Future</td><td>Yield curve + future CF projection</td></tr>
           <tr><td>Company account payouts</td><td>Future</td><td>Company account currently accumulates only</td></tr>

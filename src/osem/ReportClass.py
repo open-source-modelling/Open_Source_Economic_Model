@@ -136,11 +136,14 @@ def _asset_flows(results: pd.DataFrame, unit_linked: bool) -> Dict[str, pd.Serie
     }
     if unit_linked:
         flows["Premiums"] = results["UL gross premium cash flow"]
+        flows["New business"] = results["UL new business premium cash flow"]
         flows["Fees"] = -(results["UL entry fee cash flow"] + results["UL admin fee cash flow"])
         flows["Deaths"] = results["UL mortality cash flow"]
         flows["Lapses"] = results["UL lapse cash flow"]
     else:
         flows["Liability payments"] = results["Liability cash flow"]
+        flows["New premiums"] = results["New business premium cash flow"]
+        flows["New payments"] = results["New business payment cash flow"]
     return flows
 
 
@@ -160,7 +163,9 @@ def _reserve_movements(results: pd.DataFrame) -> Dict[str, pd.Series]:
     """
     return {
         "return_credited": results["UL return credited"],
-        "net_premiums": results["UL gross premium cash flow"] - results["UL entry fee cash flow"],
+        # The entry fees are those of the yearly premiums and of the initial premiums of new policies
+        "net_premiums": results["UL gross premium cash flow"] + results["UL new business premium cash flow"]
+        - results["UL entry fee cash flow"],
         "admin_fees": -results["UL admin fee cash flow"],
         "lapses": results["UL lapse cash flow"],
         "deaths": results["UL mortality cash flow"],
@@ -188,6 +193,25 @@ def _annualised_return(results: pd.DataFrame) -> Optional[float]:
     return float(np.prod(growth) ** (1.0 / len(growth)) - 1.0)
 
 
+def _opening_policies(results: pd.DataFrame, history: pd.DataFrame) -> pd.DataFrame:
+    """
+    Select the policies in force at the modelling date, each of which has a history row on it.
+
+    Parameters
+    ----------
+    results: pd.DataFrame
+        The contents of Results.csv, whose index gives the dates
+    history: pd.DataFrame
+        The contents of UL_Policy_History.csv, with at least one row
+
+    Returns
+    -------
+    pd.DataFrame
+        One history row per policy. Policies sold during the run are left out
+    """
+    return history[history["Date"].astype(str) == str(results.index[0])]
+
+
 def _build_policies(results: pd.DataFrame, history: pd.DataFrame, limit: int) -> List[Dict[str, Any]]:
     """
     Arrange the history of the policies with the largest value at the modelling date as one entry
@@ -209,8 +233,7 @@ def _build_policies(results: pd.DataFrame, history: pd.DataFrame, limit: int) ->
     """
     if history.empty:
         return []
-    # Every policy in force at the modelling date has a row on it, so this ranks all of them
-    opening = history[history["Date"].astype(str) == str(results.index[0])]
+    opening = _opening_policies(results, history)
     largest = opening.sort_values(["Closing_MV", "Policy_ID"], ascending=[False, True])["Policy_ID"].head(limit)
     rank = {int(policy_id): position for position, policy_id in enumerate(largest)}
 
@@ -513,7 +536,15 @@ def reconcile_results(results: pd.DataFrame, history: pd.DataFrame, bands: Alloc
         checks.append(_check(
             "Reserve movements add up to closing reserve",
             reserve.shift(1).iloc[1:] + movements - reserve.iloc[1:],
-            reserve.shift(1).iloc[1:],
+            # The larger of the two, as the reserve can start at 0 with new policies or end at 0
+            reserve.shift(1).iloc[1:].clip(lower=reserve.iloc[1:]),
+        ))
+        in_force = results["UL policies in force"]
+        policy_changes = results["UL new policies"] - results["UL deaths"] - results["UL lapses"]
+        checks.append(_check(
+            "New policies, deaths and lapses add up to policies in force",
+            (in_force.shift(1) + policy_changes - in_force).iloc[1:],
+            pd.Series(1.0, index=results.index[1:]),
         ))
 
         by_date = history.groupby("Date")
@@ -554,7 +585,7 @@ def build_report_data(results: pd.DataFrame, history: pd.DataFrame, bands: Alloc
     if unit_linked:
         payouts = (results["UL mortality cash flow"].fillna(0.0) + results["UL lapse cash flow"].fillna(0.0))
     else:
-        payouts = results["Liability cash flow"].fillna(0.0)
+        payouts = results["Liability cash flow"].fillna(0.0) + results["New business payment cash flow"].fillna(0.0)
     paid_positions = [position for position, payout in enumerate(payouts.tolist()) if payout != 0.0]
     last_index = len(results) - 1
 
@@ -589,7 +620,9 @@ def build_report_data(results: pd.DataFrame, history: pd.DataFrame, bands: Alloc
         data["company_account"] = _values(results["Company account"])
         data["policies_in_force"] = _values(results["UL policies in force"])
         data["policies"] = _build_policies(results, history, POLICY_LANES)
-        data["policies_total"] = int(history["Policy_ID"].nunique()) if not history.empty else 0
+        # The lanes are of the policies at the start of the run, so those sold later are counted apart
+        data["policies_total"] = len(_opening_policies(results, history)) if not history.empty else 0
+        data["policies_sold"] = int(results["UL new policies"].sum())
 
     data["checks"] = reconcile_results(results, history, bands)
     return data

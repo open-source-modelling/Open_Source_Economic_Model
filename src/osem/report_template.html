@@ -71,8 +71,8 @@ th { font-weight: 500; color: var(--ink-2); }
 th:first-child, td:first-child { text-align: left; }
 #band-table th:nth-child(2), #band-table td:nth-child(2) { text-align: left; }
 #horizon { display: flex; gap: 8px; margin-top: 18px; }
+#horizon[hidden] { display: none; }
 @media (max-width: 480px) {
-  .flow { grid-template-columns: 92px minmax(0, 1fr) 78px; }
   .lane { grid-template-columns: 76px minmax(0, 1fr) 132px; }
 }
 </style>
@@ -219,7 +219,7 @@ const chartOptions = tooltip => ({
 const tooltipLabel = { label: c => c.dataset.label + ': ' + fmt(c.parsed.y) };
 const areaSeries = (label, color) => ({ label, data: [], backgroundColor: color + 'b3', borderColor: COLORS.page, borderWidth: 1.5, fill: true, pointRadius: 0, tension: 0, stack: 'assets', order: 1 });
 
-const obligationLabel = UNIT_LINKED ? 'Policy reserve' : 'Remaining liability payments (undiscounted)';
+const obligationLabel = UNIT_LINKED ? 'Policy reserve' : 'Remaining liability payments (undiscounted, without new business)';
 const assetsChart = new Chart(el('assets-chart'), {
   type: 'line',
   plugins: [marker],
@@ -377,10 +377,15 @@ if (D.last_payment_index === LAST) el('horizon').hidden = true;
 if (UNIT_LINKED) {
   el('unit-linked').hidden = false;
   el('reserve-legend').innerHTML = RESERVE_KEYS.map(k => '<span><span class="swatch" style="background:' + COLORS[k] + '"></span>' + RESERVE_LABELS[k] + '</span>').join('');
+  const notes = [];
   if (D.policies_total > D.policies.length) {
+    notes.push('Showing the ' + D.policies.length + ' largest of ' + D.policies_total.toLocaleString('en-US') +
+      ' policies, by value at the start of the run, largest first.');
+  }
+  if (D.policies_sold > 0) notes.push('The ' + D.policies_sold.toLocaleString('en-US') + ' policies sold during the run are not shown.');
+  if (notes.length) {
     el('lanes-note').hidden = false;
-    el('lanes-note').textContent = 'Showing the ' + D.policies.length + ' largest of ' + D.policies_total.toLocaleString('en-US') +
-      ' policies, by value at the start of the run, largest first.';
+    el('lanes-note').textContent = notes.join(' ');
   }
 }
 el('year-table').innerHTML = yearTable();

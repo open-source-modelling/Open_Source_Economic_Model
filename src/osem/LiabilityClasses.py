@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass
 from typing import List
 from datetime import date
@@ -34,3 +35,28 @@ class Liability:
             unique_dates.append(cash_flow_date)
 
         return unique_dates
+
+
+@dataclass(frozen=True)
+class NewBusinessCashFlow:
+    """
+    What new business adds to the cash flows of every projection date in cashflow mode: the same
+    two amounts each time. Read from the cashflow new business file with get_cashflow_new_business.
+
+    Parameters
+    ----------
+    premium: float
+        Premium received from new customers. Ex. premium = 1000000
+    payment: float
+        Amount paid out for new business, as a positive number. Ex. payment = 400000
+    """
+
+    premium: float
+    payment: float
+
+    def __post_init__(self) -> None:
+        # Written so that nan is rejected too, as every comparison with nan is False
+        if not 0 <= self.premium < math.inf:
+            raise ValueError(f"Premium must be 0 or more, not {self.premium}")
+        if not 0 <= self.payment < math.inf:
+            raise ValueError(f"Payment must be 0 or more, not {self.payment}")

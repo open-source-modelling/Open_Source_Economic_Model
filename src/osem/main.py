@@ -14,7 +14,15 @@ from osem.IndexClasses import TotalReturnIndexPortfolio, indices_by_asset_id
 from osem.NewBondClasses import create_new_bonds, derive_new_bond_assumptions, new_bonds_to_frame
 from osem.AllocationClasses import AssetClass
 from osem.SectorClass import Sector, sector_column
-from osem.UnitLinkedClasses import UnitLinkedPortfolio, UnitLinkedFund, UnitLinkedPolicy
+from osem.LiabilityClasses import NewBusinessCashFlow
+from osem.UnitLinkedClasses import (
+    NewBusinessPolicy,
+    UnitLinkedFund,
+    UnitLinkedPolicy,
+    UnitLinkedPortfolio,
+    create_new_policies,
+    new_business_premium,
+)
 from osem.ImportData import (
     get_configuration,
     get_settings,
@@ -28,7 +36,9 @@ from osem.ImportData import (
     get_new_corporate_bonds,
     get_new_government_bonds,
     get_liability,
+    get_cashflow_new_business,
     get_unit_linked_policies,
+    get_unit_linked_new_business,
     get_unit_linked_fund,
     get_society,
 )
@@ -55,6 +65,9 @@ from osem.MainLoop import (
     remaining_liability_payments,
     portfolio_total_return,
     assets_exhausted,
+    PolicyTables,
+    add_new_policies,
+    new_business_rng,
     process_unit_linked_period,
     record_policy_history,
 )
@@ -109,10 +122,11 @@ def main() -> None:
     the modelling date. For each projection date, the main loop:
 
     1. Carries forward units and cash from the previous date
-    2. Credits expired asset cash flows to the bank account, and debits expired liabilities in
-       cashflow mode
+    2. Credits expired asset cash flows to the bank account. In cashflow mode, also debits expired
+       liabilities, and adds the premium and takes out the payment of new business
     3. Grows equity prices, reprices bonds and calculates the period total return
-    4. Processes the unit-linked policies in unit_linked mode
+    4. In unit_linked mode, processes the policies in force and then adds the policies of the new
+       business file, which are sold on every projection date
     5. Closes matured bonds, then trades proportionally to drive the bank account toward zero.
        On the last date it only sells to cover a shortfall and never invests a surplus, so the
        run ends with the assets still held at market value and the cash left as cash
@@ -266,8 +280,15 @@ def main() -> None:
     company_account = pd.DataFrame()
 
     ul_mv_df = ul_gv_df = ul_premium_df = pd.DataFrame([])
+    # The policies sold during the run have their own tables. In the same tables, they would shift
+    # the random draws of the opening policies, and so change which of them die or lapse
+    nb_profile: List[NewBusinessPolicy] = []
+    nb_policies: Dict[int, UnitLinkedPolicy] = {}
+    nb_tables = PolicyTables(mv=pd.DataFrame(), gv=pd.DataFrame(), premium=pd.DataFrame())
+    next_policy_id = 1
     unique_liabilities_dates: List[date] = []
     liab_df = pd.DataFrame()
+    nb_cash_flow = NewBusinessCashFlow(premium=0.0, payment=0.0)
 
     if use_unit_linked:
         logger.info("Load unit-linked policies, fund parameters, and mortality")
@@ -280,6 +301,14 @@ def main() -> None:
         ul_mv_df, ul_gv_df, ul_premium_df = ul_ptf.init_policy_state_to_dataframe(
             modelling_date=settings.modelling_date
         )
+        logger.info("Load the unit-linked policies sold on every projection date")
+        nb_profile = get_unit_linked_new_business(conf.input_unit_linked_new_business)
+        logger.info(f"{len(nb_profile)} new unit-linked policies on every projection date")
+        nb_mv_df, nb_gv_df, nb_premium_df = UnitLinkedPortfolio(nb_policies).init_policy_state_to_dataframe(
+            modelling_date=settings.modelling_date
+        )
+        nb_tables = PolicyTables(mv=nb_mv_df, gv=nb_gv_df, premium=nb_premium_df)
+        next_policy_id = max(ul_policies, default=0) + 1
         company_account = pd.DataFrame(data=[0.0], columns=[settings.modelling_date])
     else:
         logger.info("Load all liability cash flows")
@@ -287,6 +316,12 @@ def main() -> None:
         logger.info("Load all liability cash flow dates")
         unique_liabilities_dates = liabilities.unique_dates_profile()
         liab_df = create_liabilities_df(liabilities)
+        logger.info("Load the cash flows of new business")
+        nb_cash_flow = get_cashflow_new_business(conf.input_cashflow_new_business)
+        logger.info(
+            f"New business on every projection date: premium {nb_cash_flow.premium:,.2f}, "
+            f"payment {nb_cash_flow.payment:,.2f}"
+        )
 
     ### -------- PREPARE INITIAL DATA FRAMES --------###
     logger.info("Initialize market dataframes")
@@ -387,6 +422,12 @@ def main() -> None:
     ]
     ini_out["New corporate bond purchases"] = [None]
     ini_out["New government bond purchases"] = [None]
+    # No policies are sold at the modelling date, only on the projection dates
+    ini_out["UL new business premium cash flow"] = [None]
+    ini_out["UL new policies"] = [None]
+    ini_out["UL new business reserve"] = [0.0 if use_unit_linked else None]
+    ini_out["New business premium cash flow"] = [None]
+    ini_out["New business payment cash flow"] = [None]
     
     summary_df = pd.DataFrame(data = ini_out, index=[settings.modelling_date]) 
 
@@ -481,6 +522,12 @@ def main() -> None:
             summary_df.loc[current_date, "Remaining liability payments"] = remaining_liability_payments(liab_df)
             bank_account[current_date] -= cash
 
+            logger.info("Add the premium of new business to bank account and take out its payment")
+            summary_df.loc[current_date, "New business premium cash flow"] = nb_cash_flow.premium
+            # Subtracted from 0.0, because -payment would be saved as -0.0 when there is no payment
+            summary_df.loc[current_date, "New business payment cash flow"] = 0.0 - nb_cash_flow.payment
+            bank_account[current_date] += nb_cash_flow.premium - nb_cash_flow.payment
+
         # ------- CALCULATE GROWTH OF ASSET VALUE IN THIS PERIOD --------
         logger.info("Calculate market value of portfolio after stock growth")
         eq_price_df = grow_prices(
@@ -543,7 +590,41 @@ def main() -> None:
                 random_seed=settings.random_seed,
                 proj_period=proj_period
             )
-            bank_account[current_date] += ul_cfs["gross_premium"]
+            logger.info("Process the unit-linked policies sold in earlier periods")
+            nb_mv_df, nb_gv_df, nb_premium_df, nb_cfs, nb_exits = process_unit_linked_period(
+                current_date=current_date,
+                previous_date=previous_date,
+                portfolio_return=portfolio_return,
+                time=time_frac,
+                mv_df=nb_tables.mv,
+                gv_df=nb_tables.gv,
+                premium_df=nb_tables.premium,
+                policies=nb_policies,
+                fund=ul_fund,
+                society=society,
+                random_seed=settings.random_seed,
+                proj_period=proj_period,
+                rng=new_business_rng(settings.random_seed, proj_period),
+            )
+            # The results cover both groups of policies
+            ul_cfs = {name: amount + nb_cfs[name] for name, amount in ul_cfs.items()}
+
+            logger.info("Sell this period's new unit-linked policies")
+            # They join at the end of the period, so their first return, yearly premium, admin fee
+            # and chance of death or lapse come in the next one
+            new_policies = create_new_policies(nb_profile, current_date, next_policy_id)
+            next_policy_id += len(new_policies)
+            nb_tables, nb_policies = add_new_policies(
+                current_date=current_date,
+                policy_tables=PolicyTables(mv=nb_mv_df, gv=nb_gv_df, premium=nb_premium_df),
+                policies=nb_policies,
+                new_policies=new_policies,
+            )
+            initial_premium, initial_entry_fee = new_business_premium(new_policies, ul_fund)
+            ul_cfs["entry_fee"] += initial_entry_fee
+            ul_cfs["in_force"] += len(new_policies)
+
+            bank_account[current_date] += ul_cfs["gross_premium"] + initial_premium
             bank_account[current_date] -= ul_cfs["death"] + ul_cfs["surrender"]
             # The fees leave the fund: they move to the company account, which trade() never invests
             fees = ul_cfs["entry_fee"] + ul_cfs["admin_fee"]
@@ -551,6 +632,7 @@ def main() -> None:
             company_account[current_date] += fees
 
             policy_history += record_policy_history(current_date, ul_mv_df, ul_exits, ul_policies)
+            policy_history += record_policy_history(current_date, nb_tables.mv, nb_exits, nb_policies)
 
             summary_df.loc[current_date, "UL return credited"] = ul_cfs["return_credited"]
             summary_df.loc[current_date, "UL gross premium cash flow"] = ul_cfs["gross_premium"]
@@ -558,14 +640,16 @@ def main() -> None:
             summary_df.loc[current_date, "UL admin fee cash flow"] = ul_cfs["admin_fee"]
             summary_df.loc[current_date, "UL mortality cash flow"] = -ul_cfs["death"]
             summary_df.loc[current_date, "UL lapse cash flow"] = -ul_cfs["surrender"]
-            summary_df.loc[current_date, "UL reserve"] = ul_ptf.total_reserve(
-                ul_mv_df, current_date
-            )
+            nb_reserve = ul_ptf.total_reserve(nb_tables.mv, current_date)
+            summary_df.loc[current_date, "UL reserve"] = ul_ptf.total_reserve(ul_mv_df, current_date) + nb_reserve
             summary_df.loc[current_date, "Company account"] = float(company_account[current_date].iloc[0])
             
             summary_df.loc[current_date, "UL policies in force"] = ul_cfs["in_force"]
             summary_df.loc[current_date, "UL deaths"] = ul_cfs["deaths"]
             summary_df.loc[current_date, "UL lapses"] = ul_cfs["lapses"]
+            summary_df.loc[current_date, "UL new business premium cash flow"] = initial_premium
+            summary_df.loc[current_date, "UL new policies"] = len(new_policies)
+            summary_df.loc[current_date, "UL new business reserve"] = nb_reserve
 
         # Matured bonds have no remaining flows and reprice to zero; close them so trade()
         # does not keep scaling units of positions that no longer exist.

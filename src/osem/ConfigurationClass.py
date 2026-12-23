@@ -21,6 +21,7 @@ class Configuration:
     input_spread: str
     input_parameters: str
     input_liability_cashflow: str
+    input_cashflow_new_business: str
     input_mortality: str
     input_unit_linked_policies: str
     input_unit_linked_new_business: str
@@ -49,6 +50,7 @@ class Configuration:
         self.input_spread: str = ""
         self.input_parameters: str = ""
         self.input_liability_cashflow: str = ""
+        self.input_cashflow_new_business: str = ""
         self.input_mortality: str = ""
         self.input_unit_linked_policies: str = ""
         self.input_unit_linked_new_business: str = ""

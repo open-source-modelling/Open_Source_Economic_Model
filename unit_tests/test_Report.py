@@ -63,6 +63,8 @@ def cashflow_results() -> pd.DataFrame:
         "Liability cash flow": [NO_VALUE, -15.0, 0.0],
         "Remaining liability payments": [15.0, 0.0, 0.0],
         "UL reserve": [NO_VALUE] * 3,
+        "New business premium cash flow": [NO_VALUE, 0.0, 0.0],
+        "New business payment cash flow": [NO_VALUE, 0.0, 0.0],
         # Adding up to End market value, with Government equal to the government bonds
         **_sector_columns({
             Sector.FINANCIALS: [400.0, 420.0, 600.0],
@@ -95,6 +97,13 @@ def unit_linked_results() -> pd.DataFrame:
         "UL admin fee cash flow": [NO_VALUE, 3.0, 2.0],
         "UL mortality cash flow": [NO_VALUE, 0.0, -280.5],
         "UL lapse cash flow": [NO_VALUE, -50.0, 0.0],
+        "UL deaths": [NO_VALUE, 0.0, 1.0],
+        "UL lapses": [NO_VALUE, 1.0, 0.0],
+        "UL new business premium cash flow": [NO_VALUE, 0.0, 0.0],
+        "UL new policies": [NO_VALUE, 0.0, 0.0],
+        "UL new business reserve": [0.0, 0.0, 0.0],
+        "New business premium cash flow": [NO_VALUE] * 3,
+        "New business payment cash flow": [NO_VALUE] * 3,
         "Company account": [0.0, 4.0, 6.5],
         **_sector_columns({
             Sector.FINANCIALS: [500.0, 491.0, 463.0],
@@ -113,6 +122,25 @@ def policy_history() -> pd.DataFrame:
         {"Date": DATES[1], "Policy_ID": 2, "Is_Guaranteed": True, "Closing_MV": 0.0, "Exit_Type": "Lapse", "Amount_Paid": 50.0},
         {"Date": DATES[2], "Policy_ID": 1, "Is_Guaranteed": False, "Closing_MV": 0.0, "Exit_Type": "Death", "Amount_Paid": 280.5},
     ])
+
+
+def _sell_a_policy_in_the_first_year(results: pd.DataFrame, history: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    # One new policy with an MV of 98 for an initial premium of 100, held at 98 to the end. The
+    # money is invested in equities, so the fund's assets and the reserve rise by the same amount
+    results = results.copy()
+    results.loc[DATES[1], "UL new business premium cash flow"] = 100.0
+    results.loc[DATES[1], "UL new policies"] = 1.0
+    results.loc[DATES[1], "UL entry fee cash flow"] += 2.0
+    results.loc[DATES[1:], "Company account"] += 2.0
+    results.loc[DATES[1:], "UL policies in force"] += 1.0
+    for column in ("UL reserve", "UL new business reserve", "End market value", "Equity market value", sector_column(Sector.FINANCIALS)):
+        results.loc[DATES[1:], column] += 98.0
+    results.loc[DATES[2], ["Start market value", "After growth market value"]] += 98.0
+    sold = pd.DataFrame([
+        {"Date": day, "Policy_ID": 3, "Is_Guaranteed": False, "Closing_MV": 98.0, "Exit_Type": "", "Amount_Paid": 0.0}
+        for day in DATES[1:]
+    ])
+    return results, pd.concat([history, sold], ignore_index=True)
 
 
 def _save_no_bands(folder: Path) -> None:
@@ -138,7 +166,9 @@ def test_build_report_data_cashflow(cashflow_results: pd.DataFrame)-> None:
     assert data["paid_out"] == 15.0
     assert data["obligation"] == [15.0, 0.0, 0.0]
     assert "policies" not in data
-    assert [flow["label"] for flow in data["flows"]] == ["Price change", "Dividends", "Coupons", "Liability payments"]
+    assert [flow["label"] for flow in data["flows"]] == [
+        "Price change", "Dividends", "Coupons", "Liability payments", "New premiums", "New payments",
+    ]
 
 
 def test_bonds_are_split_into_corporate_and_government(cashflow_results: pd.DataFrame)-> None:
@@ -180,6 +210,37 @@ def test_payment_positions_default_to_end_of_run_without_payments(cashflow_resul
     cashflow_results["Liability cash flow"] = [NO_VALUE, 0.0, 0.0]
     data = build_report_data(cashflow_results, pd.DataFrame(), NO_BANDS)
     assert data["last_payment_index"] == 2
+
+
+def test_report_shows_the_cash_flows_of_new_business(cashflow_results: pd.DataFrame) -> None:
+    # A premium of 25 and a payment of 10 each year. The difference is invested in equities
+    cashflow_results.loc[DATES[1:], "New business premium cash flow"] = 25.0
+    cashflow_results.loc[DATES[1:], "New business payment cash flow"] = -10.0
+    for column in ("End market value", "Equity market value", sector_column(Sector.FINANCIALS)):
+        cashflow_results.loc[DATES[1], column] += 15.0
+        cashflow_results.loc[DATES[2], column] += 30.0
+    cashflow_results.loc[DATES[2], ["Start market value", "After growth market value"]] += 15.0
+
+    data = build_report_data(cashflow_results, pd.DataFrame(), NO_BANDS)
+
+    flows = {flow["label"]: flow["values"] for flow in data["flows"]}
+    assert flows["Liability payments"] == [None, -15.0, 0.0]
+    assert flows["New premiums"] == [None, 25.0, 25.0]
+    assert flows["New payments"] == [None, -10.0, -10.0]
+    # The payments of 10 count as paid out, also in the last year, when no liability is left
+    assert data["paid_out"] == 35.0
+    assert data["last_payment_index"] == 2
+    assert data["obligation"] == [15.0, 0.0, 0.0]
+    assert [check["name"] for check in data["checks"] if not check["passed"]] == []
+
+
+@pytest.mark.parametrize("column", ["New business premium cash flow", "New business payment cash flow"])
+def test_reconciliation_catches_new_business_that_did_not_reach_the_assets(cashflow_results: pd.DataFrame, column: str) -> None:
+    cashflow_results.loc[DATES[1], column] = 1.0
+
+    checks = _checks_by_name(reconcile_results(cashflow_results, pd.DataFrame(), NO_BANDS))
+
+    assert not checks["Asset movements add up to closing assets"]["passed"]
 
 
 def test_build_report_data_unit_linked(unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame)-> None:
@@ -238,7 +299,7 @@ def test_reconciliation_passes_on_consistent_results(cashflow_results:pd.DataFra
     assert len(checks) == 8
     assert all(check["passed"] for check in checks)
     checks = reconcile_results(unit_linked_results, policy_history, NO_BANDS)
-    assert len(checks) == 11
+    assert len(checks) == 12
     assert all(check["passed"] for check in checks)
 
 
@@ -324,6 +385,7 @@ def test_reconciliation_treats_a_missing_value_as_a_failure(cashflow_results:pd.
     ("UL reserve", 269.0, "Reserve movements add up to closing reserve"),
     ("UL reserve", 269.0, "Policy values add up to the reserve"),
     ("UL lapse cash flow", -51.0, "Policy exits add up to deaths and lapses"),
+    ("UL policies in force", 2.0, "New policies, deaths and lapses add up to policies in force"),
 ])
 def test_reconciliation_catches_unit_linked_breaks(unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame, column: str, value: float, failing_check: str)-> None:
     unit_linked_results.loc[DATES[1], column] = value
@@ -387,6 +449,33 @@ def test_create_report_flags_failed_check_in_report(tmp_path: Path, cashflow_res
     assert not all(check["passed"] for check in data["checks"])
 
 
+def test_report_shows_the_new_policies(unit_linked_results: pd.DataFrame, policy_history: pd.DataFrame) -> None:
+    results, history = _sell_a_policy_in_the_first_year(unit_linked_results, policy_history)
+
+    data = build_report_data(results, history, NO_BANDS)
+
+    flows = {flow["label"]: flow["values"] for flow in data["flows"]}
+    assert flows["Premiums"] == [None, 10.0, 5.0]
+    assert flows["New business"] == [None, 100.0, 0.0]
+    assert flows["Fees"] == [None, -6.0, -2.5]
+    # Both premiums of the first year, less both entry fees: 10 + 100 - 3
+    assert data["reserve_movements"]["net_premiums"] == [None, 107.0, 4.5]
+    # The lanes are of the policies at the start, so the one sold later is counted apart
+    assert [policy["id"] for policy in data["policies"]] == [1, 2]
+    assert data["policies_total"] == 2
+    assert data["policies_sold"] == 1
+    assert [check["name"] for check in data["checks"] if not check["passed"]] == []
+
+
+def test_reconciliation_catches_a_new_policy_that_is_not_counted(unit_linked_results: pd.DataFrame, policy_history: pd.DataFrame) -> None:
+    results, history = _sell_a_policy_in_the_first_year(unit_linked_results, policy_history)
+    results.loc[DATES[1], "UL new policies"] = 0.0
+
+    checks = _checks_by_name(reconcile_results(results, history, NO_BANDS))
+
+    assert not checks["New policies, deaths and lapses add up to policies in force"]["passed"]
+
+
 def _set_up_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     # The small fixture inputs, not the project's Input folder, so the runs take seconds and do not
     # change when the production inputs are retuned. The fixture ALM.ini names its input folder
@@ -421,18 +510,27 @@ def test_main_writes_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod
     assert results["Equity market value"].notna().all()
     assert results["Bond market value"].notna().all()
     assert results["Index market value"].notna().all()
-    # The sector columns come after Index market value, in reporting order, then the band columns and
-    # the purchases of new bonds
+    # The sector columns come after Index market value, in reporting order, then the band columns,
+    # the purchases of new bonds and the new business of the two modes
     sector_columns = [sector_column(sector) for sector in Sector]
     columns: list[str] = results.columns.tolist()
-    assert columns[-len(sector_columns) - 5:] == [
+    assert columns[-len(sector_columns) - 10:] == [
         "Index market value", *sector_columns, "Band rebalancing sales", "Allocation bands breached",
         "New corporate bond purchases", "New government bond purchases",
+        "UL new business premium cash flow", "UL new policies", "UL new business reserve",
+        "New business premium cash flow", "New business payment cash flow",
     ]
     assert all(results[column].notna().all() for column in sector_columns)
     for column in ("New corporate bond purchases", "New government bond purchases"):
         assert pd.isna(results[column].iloc[0])
         assert (results[column].iloc[1:] == 0).all()
+    # The fixture's new business files hold only a header, so the amounts are 0. The columns of the
+    # other mode are empty
+    unit_linked_columns = ["UL new business premium cash flow", "UL new policies", "UL new business reserve"]
+    cashflow_columns = ["New business premium cash flow", "New business payment cash flow"]
+    own, other = (unit_linked_columns, cashflow_columns) if mode == "unit_linked" else (cashflow_columns, unit_linked_columns)
+    assert (results[own].iloc[1:] == 0).all(axis=None)
+    assert results[other].isna().all(axis=None)
     assert data["sectors"]
 
 
@@ -557,6 +655,162 @@ def test_main_writes_report_without_policies(tmp_path: Path, monkeypatch: pytest
     assert data["policies_total"] == 0
     assert data["paid_out"] == 0.0
     assert all(check["passed"] for check in data["checks"])
+
+
+def _run_with_new_business(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: list[str], opening_policies: bool = True
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:
+    # Runs the fixture in its own folder, so that a test can compare several runs
+    tmp_path.mkdir()
+    _set_up_run(tmp_path, monkeypatch, "unit_linked")
+    file = tmp_path / FIXTURE_INPUT / "Unit_Linked_New_Business.csv"
+    file.write_text("\n".join(["Age,Is_Female,Premium,MV", *rows]) + "\n", encoding="utf-8")
+    if not opening_policies:
+        policies = tmp_path / FIXTURE_INPUT / "Unit_Linked_Policies.csv"
+        policies.write_text(policies.read_text(encoding="utf-8-sig").splitlines()[0] + "\n", encoding="utf-8")
+
+    osem.main.main()
+
+    output = tmp_path / "Output"
+    results = pd.read_csv(output / "Results.csv", index_col=0)
+    history = pd.read_csv(output / "UL_Policy_History.csv", keep_default_na=False)
+    return results, history, _report_data((output / "Report.html").read_text(encoding="utf-8"))
+
+
+NEW_POLICIES = ["40,0,500,9800", "60,1,0,4900"]  # 14,700 in all, for an initial premium of 15,000
+
+
+def test_main_sells_the_new_policies_every_year(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    results, history, data = _run_with_new_business(tmp_path / "run", monkeypatch, NEW_POLICIES)
+
+    projected = results.iloc[1:]
+    assert (projected["UL new policies"] == 2).all()
+    assert projected["UL new business premium cash flow"].tolist() == pytest.approx([15000.0] * 10)
+    assert results["UL new business reserve"].iloc[0] == 0
+    # The new policies open at the end of the first year, with their full MV and no growth
+    assert projected["UL new business reserve"].iloc[0] == pytest.approx(14700.0)
+    assert [check["name"] for check in data["checks"] if not check["passed"]] == []
+    assert data["policies_total"] == 5
+    assert data["policies_sold"] == 20
+    # Ids follow the highest one of the policy file, 1005, and are never used again
+    sold = history[history["Policy_ID"] > 1005]
+    first_dates = sold.groupby("Policy_ID")["Date"].min()
+    assert first_dates.index.tolist() == list(range(1006, 1026))
+    assert first_dates.tolist() == [day for day in projected.index for _ in range(2)]
+    opening = sold[sold["Date"] == sold["Policy_ID"].map(first_dates)]
+    assert (opening["Exit_Type"] == "").all()
+    assert opening["Closing_MV"].tolist() == [9800.0, 4900.0] * 10
+    # The part of the reserve that belongs to them is their value in the history
+    assert results["UL new business reserve"].iloc[1:].tolist() == pytest.approx(
+        sold.groupby("Date")["Closing_MV"].sum().tolist()
+    )
+
+
+def test_main_first_year_of_a_new_policy_comes_after_joining(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    results, history, _ = _run_with_new_business(tmp_path / "run", monkeypatch, NEW_POLICIES)
+
+    day = results.index[2]
+    policy = history[(history["Policy_ID"] == 1006) & (history["Date"] == day)].iloc[0]
+    assert policy["Exit_Type"] == ""
+    # A return, one yearly premium with a year's growth less the 2% entry fee, and an admin fee
+    years = (date.fromisoformat(day) - date.fromisoformat(results.index[1])).days / 365.25
+    grown = 9800.0 * (1 + results.loc[day, "Portfolio return"]) + 500.0 * 1.02 ** years * 0.98
+    assert policy["Closing_MV"] == pytest.approx(grown * 0.995 ** years)
+
+
+def test_main_new_policies_do_not_disturb_the_opening_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    results, history, _ = _run_with_new_business(tmp_path / "without", monkeypatch, [])
+    # Many policies, so that some die or lapse and would shift the draws if they were shared
+    new_results, new_history, _ = _run_with_new_business(tmp_path / "with", monkeypatch, NEW_POLICIES * 10)
+    again_results, again_history, _ = _run_with_new_business(tmp_path / "again", monkeypatch, NEW_POLICIES * 10)
+
+    assert (new_history.loc[new_history["Policy_ID"] > 1005, "Exit_Type"] != "").any()
+    exits = ["Date", "Policy_ID", "Exit_Type"]
+    opening = new_history[new_history["Policy_ID"] <= 1005].reset_index(drop=True)
+    pd.testing.assert_frame_equal(opening[exits], history[exits])
+    # On the first date the new policies have only just joined: assets and reserve rise by the same
+    # amount, and the entry fee is with the company
+    first = results.index[1]
+
+    def surplus(run: pd.DataFrame) -> float:
+        return float(run.loc[first, "End cash"] + run.loc[first, "End market value"] - run.loc[first, "UL reserve"])
+
+    assert surplus(new_results) == pytest.approx(surplus(results))
+    extra_fee = new_results.loc[first, "Company account"] - results.loc[first, "Company account"]
+    assert extra_fee == pytest.approx(10 * 300.0)
+    # The same seed gives the same run
+    pd.testing.assert_frame_equal(again_results, new_results)
+    pd.testing.assert_frame_equal(again_history, new_history)
+
+
+def test_main_sells_new_policies_without_opening_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    results, history, data = _run_with_new_business(tmp_path / "run", monkeypatch, NEW_POLICIES, opening_policies=False)
+
+    assert results["UL reserve"].tolist() == results["UL new business reserve"].tolist()
+    assert history["Policy_ID"].min() == 1
+    assert data["policies"] == []
+    assert data["policies_total"] == 0
+    assert data["policies_sold"] == 20
+    assert [check["name"] for check in data["checks"] if not check["passed"]] == []
+
+
+def _run_with_cash_flows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: str) -> tuple[pd.DataFrame, dict[str, Any]]:
+    # Runs the fixture in its own folder, so that a test can compare several runs
+    tmp_path.mkdir()
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    (tmp_path / FIXTURE_INPUT / "Cashflow_New_Business.csv").write_text("Premium,Payment\n" + rows, encoding="utf-8")
+
+    osem.main.main()
+
+    output = tmp_path / "Output"
+    return pd.read_csv(output / "Results.csv", index_col=0), _report_data((output / "Report.html").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("premium, payment", [(1000.0, 0.0), (0.0, 400.0), (1000.0, 400.0)])
+def test_main_books_the_cash_flows_of_new_business_every_year(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, premium: float, payment: float
+) -> None:
+    before, data_before = _run_with_cash_flows(tmp_path / "without", monkeypatch, "")
+    results, data = _run_with_cash_flows(tmp_path / "with", monkeypatch, f"{premium},{payment}\n")
+
+    assert pd.isna(results["New business premium cash flow"].iloc[0])
+    assert pd.isna(results["New business payment cash flow"].iloc[0])
+    assert results["New business premium cash flow"].iloc[1:].tolist() == [premium] * 10
+    assert results["New business payment cash flow"].iloc[1:].tolist() == [-payment] * 10
+    # On the first date both runs hold the same assets before the two amounts are booked
+    first = results.index[1]
+    extra_cash = results.loc[first, "Cash before trade"] - before.loc[first, "Cash before trade"]
+    assert extra_cash == pytest.approx(premium - payment)
+    # The money is traded like any other cash, so it changes the assets but not their return
+    assert results["Portfolio return"].iloc[1] == before["Portfolio return"].iloc[1]
+    assert (results["End market value"].iloc[-1] > before["End market value"].iloc[-1]) == (premium > payment)
+    # The liabilities of the input file are paid as before
+    unchanged = ["Liability cash flow", "Remaining liability payments"]
+    pd.testing.assert_frame_equal(results[unchanged], before[unchanged])
+    assert data["paid_out"] == pytest.approx(data_before["paid_out"] + 10 * payment)
+    assert [check["name"] for check in data["checks"] if not check["passed"]] == []
+
+
+def test_main_equal_premium_and_payment_leave_the_assets_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    new_business = ["New business premium cash flow", "New business payment cash flow"]
+    before, _ = _run_with_cash_flows(tmp_path / "without", monkeypatch, "")
+    zeros, _ = _run_with_cash_flows(tmp_path / "zeros", monkeypatch, "0,0\n")
+    results, _ = _run_with_cash_flows(tmp_path / "equal", monkeypatch, "700,700\n")
+
+    # Two zeros are the same as a file with only the header row
+    pd.testing.assert_frame_equal(zeros, before)
+    # Both amounts are shown, although together they change nothing
+    pd.testing.assert_frame_equal(results.drop(columns=new_business), before.drop(columns=new_business))
+    assert results[new_business].iloc[1:].to_numpy().tolist() == [[700.0, -700.0]] * 10
+
+
+def test_main_reads_only_the_new_business_file_of_its_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for mode, other in (("cashflow", "Unit_Linked_New_Business.csv"), ("unit_linked", "Cashflow_New_Business.csv")):
+        (tmp_path / mode).mkdir()
+        _set_up_run(tmp_path / mode, monkeypatch, mode)
+        (tmp_path / mode / FIXTURE_INPUT / other).unlink()
+
+        osem.main.main()
 
 
 def test_main_stops_when_the_assets_run_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)->None:

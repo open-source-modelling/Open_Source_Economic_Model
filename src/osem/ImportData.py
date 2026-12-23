@@ -14,7 +14,7 @@ from osem.SettingsClasses import Settings
 from osem.EquityClasses import EquityShare
 from osem.IndexClasses import TotalReturnIndex
 from osem.NewBondClasses import NewCorporateBondTerms, NewGovernmentBondTerms
-from osem.LiabilityClasses import Liability
+from osem.LiabilityClasses import Liability, NewBusinessCashFlow
 from osem.ConfigurationClass import Configuration
 from osem.UnitLinkedClasses import NewBusinessPolicy, UnitLinkedPolicy, UnitLinkedFund
 
@@ -91,6 +91,7 @@ def get_configuration(ini_file: str, op_sys: Any = os, config_parser: Optional[c
         configuration.input_parameters = op_sys.path.join(input_path, inp["parameters"])
         configuration.input_liability_cashflow = op_sys.path.join(input_path,
                                                                   inp["liability"])
+        configuration.input_cashflow_new_business = op_sys.path.join(input_path, inp["cashflow_new_business"])
         configuration.input_mortality = op_sys.path.join(input_path, inp["mortality"])
         configuration.input_unit_linked_policies = op_sys.path.join(input_path, inp["unit_linked_policies"])
         configuration.input_unit_linked_new_business = op_sys.path.join(input_path, inp["unit_linked_new_business"])
@@ -689,6 +690,44 @@ def get_liability(filename: str) -> Liability:
         liabilities = Liability(liability_id=liability_id, cash_flow_dates=cash_flow_date,
                                 cash_flow_series=cash_flow_series)
         return liabilities
+
+
+def get_cashflow_new_business(filename: str) -> NewBusinessCashFlow:
+    """
+    Load the two amounts that new business adds to every projection date in cashflow mode. The
+    file has one row, in the columns Premium (the amount received) and Payment (the amount paid
+    out, also as a positive number).
+
+    A file with only the header row switches new business off, the same as two zeros.
+
+    Parameters
+    ----------
+    filename: string
+        Relative path to the cashflow new business file
+
+    Returns
+    -------
+    NewBusinessCashFlow
+        The two amounts. Both are 0 if there are no rows
+
+    Raises
+    ------
+    ValueError
+        If a column is missing, there is more than one row, or a value is empty, not a number or
+        not allowed (see NewBusinessCashFlow)
+    """
+    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
+        reader = csv.DictReader(csv_file)
+        check_columns(reader.fieldnames, ["Premium", "Payment"], filename)
+        rows = list(reader)
+    if not rows:
+        return NewBusinessCashFlow(premium=0.0, payment=0.0)
+    if len(rows) > 1:
+        raise ValueError(f"{filename} has more than one row; the amounts are the same on every projection date")
+    try:
+        return NewBusinessCashFlow(premium=float(rows[0]["Premium"]), payment=float(rows[0]["Payment"]))
+    except (TypeError, ValueError) as error:  # A row that is cut short gives None, a TypeError
+        raise ValueError(f"{filename}: {error}") from None
 
 
 def get_settings(filename: str) -> Settings:
