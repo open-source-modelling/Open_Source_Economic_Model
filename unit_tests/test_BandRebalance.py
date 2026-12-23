@@ -157,6 +157,31 @@ def test_shared_cell_that_must_be_emptied() -> None:
     np.testing.assert_allclose(values, [10.0, 0.0, 90.0], atol=1e-9)
 
 
+def test_a_band_is_met_although_the_solver_stands_still_on_the_way() -> None:
+    # The equities are all in Technology and may hold 25%, and Financials may hold 30%, so the
+    # indices must take the other 45%. The solver first stands still for nine rounds with 30% in
+    # equities, the maximum of Technology
+    holdings = [_holdings({"EQ_TECH": 600.0}), _holdings({"CORP_FIN": 300.0}), _holdings({"INDEX_IND": 100.0})]
+    classes = {
+        "EQ_TECH": AssetClass.EQUITY, "CORP_FIN": AssetClass.CORPORATE_BOND, "INDEX_IND": AssetClass.TOTAL_RETURN_INDEX,
+    }
+    sectors = {"EQ_TECH": Sector.TECHNOLOGY, "CORP_FIN": Sector.FINANCIALS, "INDEX_IND": Sector.INDUSTRIALS}
+    bands = AllocationBands([
+        AllocationBand(AssetClass.EQUITY, 0.0, 0.25),
+        AllocationBand(Sector.TECHNOLOGY, 0.0, 0.3),
+        AllocationBand(Sector.FINANCIALS, 0.0, 0.3),
+        AllocationBand(Sector.INDUSTRIALS, 0.0, 0.6),
+    ])
+
+    result = rebalance_to_bands(T0, _bank(), holdings, classes, sectors, bands)
+
+    equities, bonds, indices = holdings
+    assert result.breaches == []
+    assert _value(equities, "EQ_TECH") == pytest.approx(250.0)
+    assert _value(bonds, "CORP_FIN") == pytest.approx(300.0)
+    assert _value(indices, "INDEX_IND") == pytest.approx(450.0)
+
+
 def test_nearest_banded_values_matches_least_squares_by_hand() -> None:
     # One partition, group 0 above its 50% max. The 10 sold is spread over groups 1 and 2 in
     # proportion to their size, and the cells of group 0 shrink in proportion too

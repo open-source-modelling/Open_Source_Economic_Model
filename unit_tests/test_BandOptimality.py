@@ -12,6 +12,7 @@ import numpy.typing as npt
 import pandas as pd
 import pytest
 
+from osem import MainLoop
 from osem.AllocationClasses import AllocationBand, AllocationBands, AssetClass
 from osem.MainLoop import (
     BandedPartition,
@@ -135,6 +136,68 @@ def test_nearest_banded_values_does_not_depend_on_the_order_of_the_cells(case: i
     shuffled_values = nearest_banded_values(sizes[order], shuffled, trading_weights[order])
 
     np.testing.assert_allclose(shuffled_values, values[order], atol=1e-8 * float(np.sum(sizes)))
+
+
+def _small_portfolio(
+    rng: np.random.Generator,
+) -> Tuple[npt.NDArray[np.float64], List[BandedPartition], npt.NDArray[np.float64]]:
+    """
+    Sizes of 3 to 5 cells, bands on their asset classes and sectors, and other values of the same
+    cells that meet every band: each band is drawn around the total of its group in those values.
+    """
+    count = int(rng.integers(3, 6))
+    cells = [divmod(int(cell), 6) for cell in rng.permutation(4 * 6)[:count]]  # Asset class and sector
+    sizes = rng.lognormal(0.0, 1.0, count)
+    other = rng.lognormal(0.0, 1.0, count)
+    total = float(np.sum(sizes))
+    other *= total / float(np.sum(other))
+    partitions: List[BandedPartition] = []
+    for position in (0, 1):
+        names = sorted({cell[position] for cell in cells})
+        groups = np.array([names.index(cell[position]) for cell in cells], dtype=np.int64)
+        group_totals = np.bincount(groups, weights=other)
+        room = 0.05 * total * rng.random((2, len(names)))
+        partitions.append(BandedPartition(groups, np.maximum(group_totals - room[0], 0.0), group_totals + room[1]))
+    return sizes, partitions, other
+
+
+@pytest.mark.parametrize("case", range(60))
+def test_nearest_banded_values_does_not_give_up_on_bands_that_can_be_met(case: int) -> None:
+    # The cases above keep only answers that meet the bands, so they do not show a solver that
+    # stops too early. Here the other values prove that the bands can be met. With so few cells
+    # the solver often stands still for many rounds before it moves on
+    sizes, partitions, other = _small_portfolio(np.random.default_rng(case))
+    total = float(np.sum(sizes))
+
+    values = nearest_banded_values(sizes, partitions)
+
+    assert float(np.sum(values)) == pytest.approx(total, rel=1e-12)
+    assert float(np.min(values)) >= -1e-12 * total
+    assert _violation(values, partitions) <= 1e-9 * total
+    # The least trading, by the same condition as in the test above
+    assert float(np.dot(2.0 * (values - sizes) / sizes, other - values)) >= -1e-7 * total
+
+
+def test_nearest_banded_values_notices_that_the_bands_conflict(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Each cell is alone in its asset class and in its sector, and the lower of its two maximums
+    # is 25, 30 or 40, so 5 of the 100 have no place. The solver must see that no later round
+    # changes the values, and not go on for all of its 20,000 rounds
+    by_class = BandedPartition(np.array([0, 1, 2]), np.zeros(3), np.array([30.0, 30.0, 60.0]))
+    by_sector = BandedPartition(np.array([0, 1, 2]), np.zeros(3), np.array([25.0, 50.0, 40.0]))
+    project = MainLoop._project_on_partition
+    steps: List[BandedPartition] = []
+
+    def counted(
+        values: npt.NDArray[np.float64], sizes: npt.NDArray[np.float64], partition: BandedPartition, total: float
+    ) -> npt.NDArray[np.float64]:
+        steps.append(partition)
+        return project(values, sizes, partition, total)
+
+    monkeypatch.setattr(MainLoop, "_project_on_partition", counted)
+    values = nearest_banded_values(np.array([45.0, 48.0, 7.0]), [by_class, by_sector])
+
+    assert float(np.sum(values)) == pytest.approx(100.0)
+    assert len(steps) < 1000
 
 
 def test_nearest_banded_values_keeps_the_total_when_the_bands_conflict() -> None:

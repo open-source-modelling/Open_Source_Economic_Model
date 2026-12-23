@@ -6,7 +6,8 @@ import math
 import datetime as dt
 import random
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Sequence, cast
+from functools import partial
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, cast
 from dateutil.relativedelta import relativedelta
 from osem.AllocationClasses import AllocationBand, AllocationBands, AllocationCell, AllocationGroup, AssetClass
 from osem.BondClasses import BondPortfolio, FixedCouponBond, bonds_by_asset_id
@@ -591,10 +592,10 @@ BAND_TOLERANCE = 1e-9
 """Weights within this distance of a band edge count as inside the band (rounding noise)."""
 
 MAX_BAND_ITERATIONS = 20000
-"""Most rounds of nearest_banded_values. Bands that can be met take from 1 to a few thousand."""
+"""Most rounds of nearest_banded_values. Bands that can be met take from 1 to a few thousand, rarely more."""
 
 BAND_CONVERGENCE = 1e-13
-"""nearest_banded_values stops once no value moved by more than this share of the total in a round."""
+"""A round of nearest_banded_values stands still if it moves no value by more than this share of the total."""
 
 MIN_PURCHASE_SHARE = 5e-11
 """A purchase of new bonds below this share of the portfolio is left out as rounding noise: one cent
@@ -742,8 +743,10 @@ def nearest_banded_values(
     carrying a correction for each set, which plain alternating projection lacks and needs to
     reach the nearest point rather than just some point. Each projection is exact
     (_project_on_partition, and clipping at 0). It stops when a round moves no value by more
-    than BAND_CONVERGENCE of the total, or after MAX_BAND_ITERATIONS rounds; bands that cannot
-    all be met then end up breached, and the values are scaled to keep the total.
+    than BAND_CONVERGENCE of the total and every step of that round would end at the same point
+    without its correction. While a correction still matters, the values can stand still for
+    many rounds and then move on. It also stops after MAX_BAND_ITERATIONS rounds. Bands that
+    cannot all be met end up breached, and the values are scaled to keep the total.
 
     Parameters
     ----------
@@ -763,18 +766,27 @@ def nearest_banded_values(
     if trading_weights is None:
         trading_weights = sizes
     total = float(np.sum(sizes))
+    # The steps of a round: one projection for each partition, and one on the non-negative values
+    steps: List[Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]]] = [
+        partial(_project_on_partition, sizes=trading_weights, partition=partition, total=total)
+        for partition in partitions
+    ]
+    steps.append(lambda amounts: np.maximum(amounts, 0.0, dtype=np.float64))
     values: npt.NDArray[np.float64] = np.array(sizes, dtype=np.float64)
-    corrections: List[npt.NDArray[np.float64]] = [np.zeros_like(sizes) for _ in range(len(partitions) + 1)]
+    corrections: List[npt.NDArray[np.float64]] = [np.zeros_like(sizes) for _ in steps]
     for _ in range(MAX_BAND_ITERATIONS):
-        previous = values
-        for k, partition in enumerate(partitions):
-            projected = _project_on_partition(values + corrections[k], trading_weights, partition, total)
-            corrections[k] = values + corrections[k] - projected
-            values = projected
-        projected = np.maximum(values + corrections[-1], 0.0, dtype=np.float64)
-        corrections[-1] = values + corrections[-1] - projected
-        values = projected
-        if float(np.max(np.abs(values - previous))) <= BAND_CONVERGENCE * total:
+        points = [values]  # The values at the start of the round and after each step
+        for k, step in enumerate(steps):
+            point = step(points[-1] + corrections[k])
+            corrections[k] = points[-1] + corrections[k] - point
+            points.append(point)
+        values = points[-1]
+        stands_still = np.allclose(values, points[0], rtol=0.0, atol=BAND_CONVERGENCE * total)
+        # Later rounds change the values again, unless every step ends at the same point without its correction
+        if stands_still and all(
+            np.allclose(step(before), after, rtol=0.0, atol=BAND_TOLERANCE * total)
+            for step, before, after in zip(steps, points, points[1:])
+        ):
             break
     # Exact already when the bands can be met; when they cannot, the last step may have lost some
     # of the total, which is spread back pro rata
