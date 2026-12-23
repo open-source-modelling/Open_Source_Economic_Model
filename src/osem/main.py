@@ -203,7 +203,7 @@ def main() -> None:
     ValueError
         If there are more projection dates than projected curve years
     ImportError
-        If an LLM is the manager and the anthropic package is not installed
+        If an LLM is the manager and the anthropic package is not installed or too old
     ManagerCallError
         If an LLM is the manager and no Anthropic account is set up
     RuntimeError

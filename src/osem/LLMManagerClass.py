@@ -12,6 +12,15 @@ except ImportError as error:
         "manager_mode 'llm' needs the anthropic package. Install it with: pip install -e \".[llm]\""
     ) from error
 
+# An older package does not know every option of the call in LLMManager. As in pyproject.toml
+OLDEST_ANTHROPIC = (2, 25)
+
+if tuple(int(part) for part in anthropic.__version__.split(".")[:2]) < OLDEST_ANTHROPIC:
+    raise ImportError(
+        f"manager_mode 'llm' needs version {OLDEST_ANTHROPIC[0]}.{OLDEST_ANTHROPIC[1]} or later of the anthropic "
+        f"package, but {anthropic.__version__} is installed. Upgrade it with: pip install -e \".[llm]\""
+    )
+
 # What the manager was told and answered in every year, to read after the run
 logger = get_file_logger(__name__, "Manager.log")
 

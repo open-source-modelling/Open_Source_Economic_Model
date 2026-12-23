@@ -14,7 +14,7 @@ import pytest
 from osem.AllocationClasses import AllocationBand, AssetClass
 from osem.ManagerClass import ManagerCallError, ManagerDecision, ManagerSettings, ManagerSummary
 
-pytest.importorskip("anthropic")  # Comes with the extras "llm" and "dev" of pyproject.toml
+pytest.importorskip("anthropic", minversion="2.25")  # Comes with the extras "llm" and "dev" of pyproject.toml
 
 import anthropic
 import httpx2

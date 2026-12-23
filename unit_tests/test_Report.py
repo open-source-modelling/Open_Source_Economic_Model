@@ -1312,7 +1312,7 @@ def _let_an_llm_decide(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mixes: S
     these mixes in percent, one a year, and rejects every call after them. Gives the list that
     collects the summaries that the manager is asked with.
     """
-    pytest.importorskip("anthropic")  # Comes with the extras "llm" and "dev" of pyproject.toml
+    pytest.importorskip("anthropic", minversion="2.25")  # Comes with the extras "llm" and "dev" of pyproject.toml
     import anthropic
     import httpx2
 
@@ -1423,6 +1423,20 @@ def test_main_says_how_to_install_the_package_of_the_llm(tmp_path: Path, monkeyp
     _take_away_the_llm(tmp_path, monkeypatch)
 
     with pytest.raises(ImportError, match=r"needs the anthropic package. .*pip install -e \"\.\[llm\]\""):
+        osem.main.main()
+
+
+@pytest.mark.parametrize("version", ["0.102.0", "2.24.9"])
+def test_main_says_how_to_upgrade_an_old_package_of_the_llm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    anthropic = pytest.importorskip("anthropic")
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    _set_manager_mode(tmp_path, "llm")
+    monkeypatch.setattr(anthropic, "__version__", version)
+    monkeypatch.delitem(sys.modules, "osem.LLMManagerClass", raising=False)
+
+    with pytest.raises(ImportError, match=rf"needs version 2.25 or later .* {version} is installed. .*pip install -e \"\.\[llm\]\""):
         osem.main.main()
 
 
