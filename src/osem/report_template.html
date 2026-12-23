@@ -145,7 +145,7 @@ th:first-child, td:first-child { text-align: left; }
 <div id="reserve-flows"></div>
 <div class="foot num" id="reserve-foot"></div>
 </div>
-<p class="note" style="margin-top:8px">Surplus includes fees, which stay invested while also being recorded in the company account.</p>
+<p class="note" style="margin-top:8px">Entry and admin fees leave the fund for the company account, which is not invested. Assets and surplus do not include them.</p>
 
 <h2>Each policy's value</h2>
 <p class="note">Stronger colour means a higher value, and a solid line marks the year a policy ended. Deaths and lapses are one random draw, so another seed gives different years. G marks a guaranteed policy; this version pays out at market value.</p>
@@ -310,7 +310,7 @@ function render() {
     const inForce = D.policies_in_force[selected];
     el('reserve-bridge').textContent = fmt(D.obligation[selected - 1]) + ' → ' + fmt(D.obligation[selected]) + ' · ' + inForce + (inForce === 1 ? ' policy' : ' policies') + ' in force';
     el('reserve-flows').innerHTML = flowRows(RESERVE_KEYS.map(k => ({ label: RESERVE_LABELS[k], value: D.reserve_movements[k][selected] })));
-    el('reserve-foot').textContent = 'Assets ' + fmt(D.total[selected]) + ' · reserve ' + fmt(D.obligation[selected]) + ' · surplus ' + fmt(D.total[selected] - D.obligation[selected]) + ' · fees to date ' + fmt(D.company_account[selected]);
+    el('reserve-foot').textContent = 'Assets ' + fmt(D.total[selected]) + ' · reserve ' + fmt(D.obligation[selected]) + ' · surplus ' + fmt(D.total[selected] - D.obligation[selected]) + ' · company account ' + fmt(D.company_account[selected]);
     el('lanes').innerHTML = policyLanes();
   }
 }

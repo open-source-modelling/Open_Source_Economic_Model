@@ -31,18 +31,19 @@ The mode is set by the `liability_mode` row of `Parameters.csv`, which every run
 
 | Account | Owner | Credits | Debits |
 |---------|-------|---------|--------|
-| `bank_account` | Fund / policyholder pool | Gross premium inflows | Full MV on liquidated policies |
+| `bank_account` | Fund / policyholder pool | Gross premium inflows | Entry fee, admin fee, full MV on liquidated policies |
 | `company_account` | Insurer | Entry fee (gross − net), admin fee | — (accumulates in MVP) |
 
 **Key rule:** Fees never pass through `trade()` — they are insurer revenue, not investable fund liquidity.
+Both fees are paid out of `bank_account` before trading, and `company_account` is not invested, so it earns no return.
 
 ## Per-period calculation order
 
 Executed **after** portfolio mark-to-market growth and **before** `trade()`:
 
 1. Capitalize `MV` (and `GV` if guaranteed) by `(1 + r)^time_frac`
-2. Grow gross premium; credit full gross to `bank_account`; credit entry fee (gross − net) to `company_account`; allocate net to `MV`
-3. Deduct admin fee from `MV`; credit `company_account`
+2. Grow gross premium; credit full gross to `bank_account`; move the entry fee (gross − net) from `bank_account` to `company_account`; allocate net to `MV`
+3. Deduct admin fee from `MV`; move it from `bank_account` to `company_account`
 4. Mortality sampling (stochastic, all active policies)
 5. Lapse sampling (stochastic, survivors only)
 6. Reserve = sum of remaining active `MV`
@@ -63,17 +64,19 @@ entry_fee_cash ← gross_premium × entry_fee          # = gross − net
 net_premium ← gross_premium − entry_fee_cash
 
 bank_account += gross_premium
+bank_account −= entry_fee_cash
 company_account += entry_fee_cash                     # gross − net (insurer revenue)
 MV += net_premium
 ```
 
-`bank_account` is **not** reduced by the entry fee. It receives the full gross premium;
-`company_account` records the entry-fee portion (gross − net) as insurer revenue.
+`bank_account` receives the full gross premium and pays the entry fee to `company_account`, so the fund
+keeps the net premium, the same amount that is added to `MV`.
 
 **Admin fee (period-scaled):**
 ```
 admin_fee_cash ← MV × (1 − (1 − admin_fee)^time_frac)
 MV ← MV − admin_fee_cash
+bank_account −= admin_fee_cash
 company_account += admin_fee_cash
 ```
 
@@ -107,9 +110,9 @@ death/lapse outcomes across runs.
 | Flow | Destination | Summary column | Sign |
 |------|-------------|----------------|------|
 | Gross premium | `bank_account` | UL gross premium cash flow | Positive |
-| Entry fee (gross − net) | `company_account` | UL entry fee cash flow | Positive |
+| Entry fee (gross − net) | `bank_account` → `company_account` | UL entry fee cash flow | Positive |
 | Net premium (to MV) | — (MV only) | UL net premium allocated | — |
-| Admin fee | `company_account` | UL admin fee cash flow | Positive |
+| Admin fee | `bank_account` → `company_account` | UL admin fee cash flow | Positive |
 | Death liquidation | `bank_account` debit | UL mortality cash flow | Negative |
 | Surrender liquidation | `bank_account` debit | UL lapse cash flow | Negative |
 | Reserve | — | UL reserve | Level |
@@ -118,9 +121,9 @@ death/lapse outcomes across runs.
 
 ## Reconciliation checks
 
-- Reserve bridge: changes reflect capitalization, gross premiums to bank, net to MV, admin fees on survivors, and full MV removals
+- Reserve bridge: changes reflect capitalization, net premiums, admin fees on survivors, and full MV removals
 - t0 reserve = sum of uploaded in-force MV
-- Fund cash bridge: start + asset CFs + gross premiums − liquidations + trade ≈ end
+- Fund cash bridge: start + asset CFs + gross premiums − entry and admin fees − liquidations + trade ≈ end
 - Company account bridge: closing = opening + entry fees + admin fees
 - Policy count: in force + deaths + lapses = previous in force
 - Reproducibility: same `random_seed` → same outcomes

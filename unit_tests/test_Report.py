@@ -79,13 +79,13 @@ def unit_linked_results() -> pd.DataFrame:
     columns["UL policies in force"] = [2.0, 1.0, 0.0]
     return pd.DataFrame({
         **columns,
-        "End market value": [900.0, 995.0, 769.5],
-        "Equity market value": [380.0, 400.0, 650.0],
+        "End market value": [900.0, 991.0, 763.0],
+        "Equity market value": [380.0, 396.0, 643.5],
         "Bond market value": [500.0, 565.0, 69.5],
         "Government bond market value": [100.0, 200.0, 0.0],
         "Corporate bond market value": [400.0, 365.0, 69.5],
         "Index market value": [20.0, 30.0, 50.0],
-        "Cash before trade": [NO_VALUE, 75.0, -205.5],
+        "Cash before trade": [NO_VALUE, 71.0, -208.0],
         "Liability cash flow": [NO_VALUE] * 3,
         "Remaining liability payments": [NO_VALUE] * 3,
         "UL reserve": [300.0, 268.0, 0.0],
@@ -97,7 +97,7 @@ def unit_linked_results() -> pd.DataFrame:
         "UL lapse cash flow": [NO_VALUE, -50.0, 0.0],
         "Company account": [0.0, 4.0, 6.5],
         **_sector_columns({
-            Sector.FINANCIALS: [500.0, 495.0, 469.5],
+            Sector.FINANCIALS: [500.0, 491.0, 463.0],
             Sector.GOVERNMENT: [100.0, 200.0, 0.0],
             Sector.UTILITIES: [300.0, 300.0, 300.0],
         }),
@@ -191,6 +191,20 @@ def test_build_report_data_unit_linked(unit_linked_results:pd.DataFrame, policy_
     assert data["largest_payment_index"] == 2
     assert data["reserve_movements"]["net_premiums"] == [None, 9.0, 4.5]
     assert data["reserve_movements"]["admin_fees"] == [None, -3.0, -2.0]
+
+
+def test_fees_leave_the_fund(unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame)-> None:
+    flows = {flow["label"]: flow["values"] for flow in build_report_data(unit_linked_results, policy_history, NO_BANDS)["flows"]}
+
+    # The full premium comes in, and the entry and admin fees go out to the company account
+    assert flows["Premiums"] == [None, 10.0, 5.0]
+    assert flows["Fees"] == [None, -4.0, -2.5]
+
+
+def test_reconciliation_catches_fees_kept_in_the_fund(unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame)-> None:
+    unit_linked_results["End market value"] += unit_linked_results["Company account"]
+    checks = _checks_by_name(reconcile_results(unit_linked_results, policy_history, NO_BANDS))
+    assert not checks["Asset movements add up to closing assets"]["passed"]
 
 
 def test_policies_keep_their_path_after_exit(unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame)-> None:
@@ -439,6 +453,23 @@ def test_main_ends_with_the_portfolio_still_held(tmp_path: Path, monkeypatch: py
     # A surplus on the last date is kept as cash, never invested; a shortfall is still covered
     assert last["End cash"] >= -1e-6
     assert last["End market value"] + last["End cash"] > 0
+
+
+def test_main_pays_the_unit_linked_fees_out_of_the_fund(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)->None:
+    _set_up_run(tmp_path, monkeypatch, "unit_linked")
+
+    osem.main.main()
+
+    results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
+    fees = (results["UL entry fee cash flow"] + results["UL admin fee cash flow"]).iloc[1:]
+    assert (fees > 0).all()
+    # Cash that trade() invests or raises: everything the fund receives, less claims and fees
+    inflows = results[["Dividend cash flow", "Coupon cash flow", "Notional cash flow", "UL gross premium cash flow"]].sum(axis=1)
+    claims = results[["UL mortality cash flow", "UL lapse cash flow"]].sum(axis=1)  # negative
+    expected = results["End cash"].shift(1) + inflows + claims - fees
+    assert results["Cash before trade"].iloc[1:].tolist() == pytest.approx(expected.iloc[1:].tolist(), abs=1e-6)
+    # The company account only collects the fees, so it earns no return
+    assert results["Company account"].iloc[1:].tolist() == pytest.approx(fees.cumsum().tolist())
 
 
 def _grown_value(holdings: pd.DataFrame, rate: pd.Series, years: float) -> float:

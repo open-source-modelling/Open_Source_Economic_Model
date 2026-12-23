@@ -545,7 +545,10 @@ def main() -> None:
             )
             bank_account[current_date] += ul_cfs["gross_premium"]
             bank_account[current_date] -= ul_cfs["death"] + ul_cfs["surrender"]
-            company_account[current_date] += ul_cfs["entry_fee"] + ul_cfs["admin_fee"]
+            # The fees leave the fund: they move to the company account, which trade() never invests
+            fees = ul_cfs["entry_fee"] + ul_cfs["admin_fee"]
+            bank_account[current_date] -= fees
+            company_account[current_date] += fees
 
             policy_history += record_policy_history(current_date, ul_mv_df, ul_exits, ul_policies)
 

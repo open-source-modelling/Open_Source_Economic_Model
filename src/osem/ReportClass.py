@@ -136,6 +136,7 @@ def _asset_flows(results: pd.DataFrame, unit_linked: bool) -> Dict[str, pd.Serie
     }
     if unit_linked:
         flows["Premiums"] = results["UL gross premium cash flow"]
+        flows["Fees"] = -(results["UL entry fee cash flow"] + results["UL admin fee cash flow"])
         flows["Deaths"] = results["UL mortality cash flow"]
         flows["Lapses"] = results["UL lapse cash flow"]
     else:

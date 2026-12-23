@@ -653,14 +653,14 @@
         <div class="formula">gross_premium ← premium × (1 + premium_growth)<sup>time_frac</sup><br>
         entry_fee_cash ← gross_premium × entry_fee &nbsp;&nbsp;# = gross − net<br>
         net_premium ← gross_premium − entry_fee_cash<br>
-        bank_account += gross_premium<br>
+        bank_account += gross_premium ; bank_account −= entry_fee_cash<br>
         company_account += entry_fee_cash<br>
         MV += net_premium</div>
-        <p style="font-size:0.85rem;color:var(--text-muted);margin:0.5rem 0 0"><code>bank_account</code> receives the full gross premium (entry fee is <em>not</em> debited). <code>company_account</code> records the entry-fee portion (gross − net) as insurer revenue. Net premium is allocated to MV only.</p>
+        <p style="font-size:0.85rem;color:var(--text-muted);margin:0.5rem 0 0"><code>bank_account</code> receives the full gross premium and pays the entry fee to <code>company_account</code>, so the fund keeps the net premium, the same amount that is added to MV.</p>
       </div>
       <div class="formula-card">
         <span class="step-num">3</span><h4>Admin fee</h4>
-        <div class="formula">admin_fee_cash ← MV × (1 − (1 − admin_fee)<sup>time_frac</sup>) &nbsp;;&nbsp; MV ← MV − admin_fee_cash &nbsp;;&nbsp; company_account += admin_fee_cash</div>
+        <div class="formula">admin_fee_cash ← MV × (1 − (1 − admin_fee)<sup>time_frac</sup>) &nbsp;;&nbsp; MV ← MV − admin_fee_cash &nbsp;;&nbsp; bank_account −= admin_fee_cash &nbsp;;&nbsp; company_account += admin_fee_cash</div>
       </div>
       <div class="formula-card">
         <span class="step-num">4</span><h4>Mortality sampling (stochastic)</h4>
@@ -687,10 +687,10 @@
           <text x="260" y="76" text-anchor="middle" font-size="10">1. Capitalize MV × (1+r)^time_frac</text>
           <line x1="260" y1="86" x2="260" y2="102" stroke="#64748b" marker-end="url(#arrow)"/>
           <rect x="150" y="102" width="220" height="28" rx="4" fill="#f1f5f9" stroke="#94a3b8"/>
-          <text x="260" y="120" text-anchor="middle" font-size="10">2. Gross prem → bank; entry fee → company (no bank debit)</text>
+          <text x="260" y="120" text-anchor="middle" font-size="10">2. Gross prem → bank; entry fee: bank → company</text>
           <line x1="260" y1="130" x2="260" y2="146" stroke="#64748b" marker-end="url(#arrow)"/>
           <rect x="155" y="146" width="210" height="28" rx="4" fill="#e0e7ff" stroke="#6366f1"/>
-          <text x="260" y="164" text-anchor="middle" font-size="10">3. Admin fee → company_account</text>
+          <text x="260" y="164" text-anchor="middle" font-size="10">3. Admin fee: bank → company_account</text>
           <line x1="260" y1="174" x2="260" y2="190" stroke="#64748b" marker-end="url(#arrow)"/>
           <polygon points="260,190 310,210 260,230 210,210" fill="#fef3c7" stroke="#f59e0b"/>
           <text x="260" y="214" text-anchor="middle" font-size="9">u &lt; q<sub>x</sub>?</text>
@@ -737,7 +737,7 @@
           <text x="200" y="248" text-anchor="middle" font-size="11" fill="#64748b">End MV = 109,400 if policy survives</text>
           <text x="70" y="268" font-size="9" fill="#6366f1">entry fee 102 → company</text>
           <text x="230" y="268" font-size="9" fill="#6366f1">admin fee 550 → company</text>
-          <text x="70" y="282" font-size="9" fill="#16a34a">gross prem → bank; net → MV; entry fee → company (ledger)</text>
+          <text x="70" y="282" font-size="9" fill="#16a34a">gross prem → bank; net → MV; both fees: bank → company</text>
         </svg>
         <figcaption>Waterfall for fee and capitalization steps on one surviving policy (stochastic decrements excluded)</figcaption>
       </figure>
@@ -755,8 +755,8 @@
           <tr>
             <td><code>bank_account</code></td>
             <td>Fund / policyholder pool</td>
-            <td>Gross premium inflows (full amount; entry fee not debited)</td>
-            <td>Full MV on liquidations</td>
+            <td>Gross premium inflows</td>
+            <td>Entry fee, admin fee, full MV on liquidations</td>
           </tr>
           <tr>
             <td><code>company_account</code></td>
@@ -767,7 +767,7 @@
         </tbody>
       </table>
       <div class="callout">
-        <strong>Key rule:</strong> Fees never pass through <code>trade()</code> — they are insurer revenue, not investable fund liquidity.
+        <strong>Key rule:</strong> Fees never pass through <code>trade()</code> — they are insurer revenue, not investable fund liquidity. Both are paid out of <code>bank_account</code> before trading, and <code>company_account</code> is not invested, so it earns no return.
       </div>
       <figure class="diagram-wrap">
         <svg viewBox="0 0 640 200" width="100%" role="img" aria-label="Dual account architecture">
@@ -796,7 +796,7 @@
           <path d="M300,85 Q410,55 520,62" fill="none" stroke="#dc2626" stroke-width="2" marker-end="url(#arrow)"/>
           <path d="M300,115 Q410,145 520,138" fill="none" stroke="#dc2626" stroke-width="2" marker-end="url(#arrow)"/>
         </svg>
-        <figcaption>Fund bank receives gross premium then transfers entry fee to company_account; admin fees go directly to company</figcaption>
+        <figcaption>Fund bank receives gross premium and pays the entry and admin fees to company_account</figcaption>
       </figure>
     </section>
 
@@ -809,9 +809,9 @@
         </thead>
         <tbody>
           <tr><td>Gross premium</td><td><code>bank_account</code></td><td>UL gross premium cash flow</td><td>Positive</td></tr>
-          <tr><td>Entry fee (gross − net)</td><td><code>company_account</code></td><td>UL entry fee cash flow</td><td>Positive</td></tr>
-          <tr><td>Net premium (gross − entry fee)</td><td><code>MV</code> only — not <code>bank_account</code></td><td>— (not reported as a separate summary column)</td><td>—</td></tr>
-          <tr><td>Admin fee</td><td><code>company_account</code></td><td>UL admin fee cash flow</td><td>Positive</td></tr>
+          <tr><td>Entry fee (gross − net)</td><td><code>bank_account</code> → <code>company_account</code></td><td>UL entry fee cash flow</td><td>Positive</td></tr>
+          <tr><td>Net premium (gross − entry fee)</td><td><code>MV</code></td><td>— (not reported as a separate summary column)</td><td>—</td></tr>
+          <tr><td>Admin fee</td><td><code>bank_account</code> → <code>company_account</code></td><td>UL admin fee cash flow</td><td>Positive</td></tr>
           <tr><td>Death benefit (liquidation)</td><td><code>bank_account</code> debit</td><td>UL mortality cash flow</td><td>Negative</td></tr>
           <tr><td>Surrender (liquidation)</td><td><code>bank_account</code> debit</td><td>UL lapse cash flow</td><td>Negative</td></tr>
           <tr><td>UL reserve</td><td>—</td><td>UL reserve</td><td>Level (active policies only)</td></tr>
@@ -899,7 +899,7 @@
       <ul>
         <li><strong>Reserve bridge:</strong> Δ(UL reserve) reflects capitalization + net premiums − admin fees on survivors, minus full MV of liquidated policies (not proportional q × MV)</li>
         <li><strong>t₀ consistency:</strong> UL reserve at modelling date = sum of uploaded in-force MV values</li>
-        <li><strong>Fund cash bridge:</strong> Start cash + asset cash flows + net UL premiums − liquidation payouts + trade effect ≈ End cash</li>
+        <li><strong>Fund cash bridge:</strong> Start cash + asset cash flows + gross UL premiums − entry and admin fees − liquidation payouts + trade effect ≈ End cash</li>
         <li><strong>Company account bridge:</strong> closing = opening + entry fees + admin fees</li>
         <li><strong>Policy count:</strong> policies in force + deaths + lapses = previous period in force</li>
         <li><strong>Reproducibility:</strong> identical inputs and <code>random_seed</code> → identical death/lapse outcomes</li>
