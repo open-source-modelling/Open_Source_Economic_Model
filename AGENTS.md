@@ -173,7 +173,7 @@ Note: `Configuration` also stores paths for `input_param_no_VA` and `input_sprea
 
 - Risk-free curve loaded from EIOPA files via `import_SWEiopa` (paths from `Input/Parameters.csv`: `EIOPA_param_file`, `EIOPA_curves_file`)
 - `Curves` calibrates Smith-Wilson (`set_observed_term_structure` → `calc_fwd_rates` → `project_forward_rate` → `calibrate_projected`)
-- After setup, `curves` is read-only in the main loop; asset pricing calls `retrieve_rates(proj_period, maturities, "Discount", spread)`
+- After setup, `curves` is read-only in the main loop; asset pricing calls `retrieve_rates(proj_period, maturities, "Discount", spread)`, except `price_bond_portfolio`, which reads `"Yield"` once for all bonds and adds each z-spread itself
 
 ### Assets
 
@@ -355,7 +355,7 @@ When adding a new date column in the loop, carry forward from `previous_date`, t
 
 - Curve setup once in `main.py`; `curves` is read-only in the loop.
 - In the Smith-Wilson code (`sw_extrapolate` and friends), apply a diagonal matrix as an element-wise product (`p_ufr * (H @ (d * b))`), not by building it with `np.diag`/`np.identity`: same result, much faster on long maturity vectors.
-- Pricing calls `retrieve_rates(proj_period, maturities_numpy, "Discount", spread)`. The projected curve for year `k` has maturities measured from projection year `k`, so the two must match: `maturities_numpy` are year fractions from the **valuation date**, and `proj_period` is that date's projection year. In the main loop `proj_period` counts completed periods, so repricing at `current_date` passes `proj_period + 1`; the t0 calibration uses `0` and the modelling date.
+- Pricing calls `retrieve_rates(proj_period, maturities_numpy, "Discount", spread)`; `price_bond_portfolio` asks for `"Yield"` with spread `0.0` instead, so a stand-in curve in the tests must honour `type`. The projected curve for year `k` has maturities measured from projection year `k`, so the two must match: `maturities_numpy` are year fractions from the **valuation date**, and `proj_period` is that date's projection year. In the main loop `proj_period` counts completed periods, so repricing at `current_date` passes `proj_period + 1`; the t0 calibration uses `0` and the modelling date.
 - **Equity spreads:** `spread_country + spread_sector + spread_stress`.
 - **Bond spreads:** z-spread calibrated once at t0 via bisection into `bd_zspread_df`, then read from the DataFrame during repricing (not from the bond's `zspread` field in the loop). This is the only spread in bond pricing: the country, sector and stress spreads, recovery rate and default probability on `CorpBond` are loaded but not used yet.
 

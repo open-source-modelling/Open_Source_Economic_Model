@@ -798,14 +798,20 @@ class BondPortfolio():
         pd.DataFrame
             bond_price_df with the prices for date_of_interest.
         """
-        asset_id: str
-        for asset_id in coupon_df.index:
-            coupons = cast(Dict[date, float], coupon_df.loc[asset_id].to_dict())
-            notional = cast(Dict[date, float], notional_df.loc[asset_id].to_dict())
-            zspread = cast(float, bond_zspread_df.loc[asset_id].iloc[0])
-            price: float = self.bonds[asset_id].price_bond(coupons, notional, date_of_interest, proj_period, curves, zspread)
-            bond_price_df.loc[asset_id, date_of_interest] = price
-
+        # All bonds share the dates of the two tables, so the curve is read once for all of them
+        flow_dates = [*coupon_df.columns, *notional_df.columns]
+        maturities = np.array([(flow_date - date_of_interest).days / 365.25 for flow_date in flow_dates], dtype=np.float64)
+        flows = np.hstack([
+            np.asarray(coupon_df, dtype=np.float64),
+            np.asarray(notional_df.loc[coupon_df.index], dtype=np.float64),
+        ])
+        yields = np.asarray(curves.retrieve_rates(proj_period, maturities, "Yield", 0.0), dtype=np.float64)[:, 0]
+        spreads = np.asarray(bond_zspread_df.loc[coupon_df.index].iloc[:, 0], dtype=np.float64)
+        # Only where there is a cash flow, as most bonds pay on few of the dates
+        bond, flow = np.nonzero(flows)
+        values = np.zeros_like(flows)
+        values[bond, flow] = flows[bond, flow] * (1 + (yields[flow] + spreads[bond])) ** (-maturities[flow])
+        bond_price_df.loc[coupon_df.index, date_of_interest] = values.sum(axis=1)
         return bond_price_df
 
     def calibrate_bond_portfolio(self, zspread_df: pd.DataFrame, settings: Settings, proj_period: int, curves: Curves) -> pd.DataFrame:

@@ -62,6 +62,8 @@ class SlopedCurve(Curves):
 
     def retrieve_rates(self, proj_step: int, target_mat: npt.NDArray[np.float64], type: str, spread: float) -> pd.DataFrame:
         rates = self.rate + self.slope * (target_mat + proj_step) + spread
+        if type == "Yield":
+            return pd.DataFrame(data=rates, columns=["Yield"])
         return pd.DataFrame(data=(1 + rates) ** (-target_mat), columns=["Discount"])
 
 
