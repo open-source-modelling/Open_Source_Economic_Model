@@ -1564,12 +1564,15 @@ def apply_mortality(
     """
     death_total = 0.0
     death_ids: List[int] = []
+    policy_values = mv_df[current_date]
+    q_periods: Dict[tuple[int, bool], float] = {}
     for policy_id in sorted(mv_df.index):
         policy = policies[policy_id]
-        q_annual = society.mortality_rate(policy.age_at(current_date), policy.is_female)
-        q_period = 1.0 - ((1.0 - q_annual) ** time)
-        if rng.random() < q_period:
-            death_total += float(mv_df[current_date].loc[policy_id])
+        group = (policy.age_at(current_date), policy.is_female)
+        if group not in q_periods:
+            q_periods[group] = 1.0 - ((1.0 - society.mortality_rate(*group)) ** time)
+        if rng.random() < q_periods[group]:
+            death_total += float(policy_values.loc[policy_id])
             death_ids.append(policy_id)
     mv_df = mv_df.drop(index=death_ids)
     gv_df = gv_df.drop(index=death_ids)
