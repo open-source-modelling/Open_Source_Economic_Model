@@ -1690,12 +1690,13 @@ def record_policy_history(
     """
     rows: List[Dict[str, object]] = []
     policy_id: int
-    for policy_id in sorted(mv_df.index):
+    policy_values = mv_df[current_date].to_dict()
+    for policy_id in sorted(policy_values):
         rows.append({
             "Date": current_date,
             "Policy_ID": policy_id,
             "Is_Guaranteed": policies[policy_id].is_guaranteed,
-            "Closing_MV": float(mv_df[current_date].loc[policy_id]),
+            "Closing_MV": float(policy_values[policy_id]),
             "Exit_Type": "",
             "Amount_Paid": 0.0,
         })

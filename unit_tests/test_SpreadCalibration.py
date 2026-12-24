@@ -29,6 +29,8 @@ class FlatCurve:
 
     def retrieve_rates(self, proj_step: int, target_mat: FloatArray, type: str, spread: float) -> pd.DataFrame:
         target_mat = np.asarray(target_mat, dtype=float)
+        if type == "Yield":
+            return pd.DataFrame(data=np.full(len(target_mat), self.rate + spread), columns=["Yield"])
         return pd.DataFrame(data=(1 + self.rate + spread) ** (-target_mat), columns=["Discount"])
 
 

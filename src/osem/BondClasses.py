@@ -325,13 +325,17 @@ class FixedCouponBond:
             If the calibration has not converged after max_iter iterations
         """
 
-        dividends = self.create_single_cash_flows(modelling_date)
-        terminal = self.create_single_maturity()
-        y_start = self.price_bond(dividends, terminal, modelling_date, proj_period, curves, x_start) - self.market_price
+        # Only the spread changes between the steps, so the cash flows and the yields are read once
+        flows = [*self.create_single_cash_flows(modelling_date).items(), *self.create_single_maturity().items()]
+        maturities = np.array([(flow_date - modelling_date).days / 365.25 for flow_date, _ in flows], dtype=np.float64)
+        amounts = np.array([amount for _, amount in flows], dtype=np.float64)
+        yields = np.asarray(curves.retrieve_rates(proj_period, maturities, "Yield", 0.0), dtype=np.float64)[:, 0]
 
-        dividends = self.create_single_cash_flows(modelling_date)
-        terminal = self.create_single_maturity()
-        y_end = self.price_bond(dividends, terminal, modelling_date, proj_period, curves, x_end) - self.market_price
+        def price_error(spread: float) -> float:
+            return float(np.sum(amounts * (1 + (yields + spread)) ** (-maturities))) - self.market_price
+
+        y_start = price_error(x_start)
+        y_end = price_error(x_end)
 
         if np.abs(y_start) < precision:
             return x_start
@@ -356,9 +360,7 @@ class FixedCouponBond:
         while i_iter <= max_iter:
             x_mid = (x_end + x_start) / 2  # calculate mid-point
 
-            dividends = self.create_single_cash_flows(modelling_date)
-            terminal = self.create_single_maturity()
-            y_mid = self.price_bond(dividends, terminal, modelling_date, proj_period, curves, x_mid) - self.market_price
+            y_mid = price_error(x_mid)
             if (y_mid == 0 or (x_end - x_start) / 2 < precision):  # Solution found
                 return x_mid
             else:  # Solution not found
