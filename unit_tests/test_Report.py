@@ -1370,12 +1370,23 @@ def test_main_asks_the_llm_on_every_date_but_the_last(tmp_path: Path, monkeypatc
     # The manager is told what the results show for that date
     curve = import_SWEiopa(str(FIXTURE / "Input" / "Param_no_VA.csv"), str(FIXTURE / "Input" / "Curves_no_VA.csv"), "Slovenia")[1]
     rates = [0.0, *curve.tolist()]  # By maturity in years, so that rates[1] is the 1-year rate
+    log_discount = [-maturity * math.log(1 + rate) for maturity, rate in enumerate(rates)]
+    payments = pd.read_csv(FIXTURE / "Input" / "Liability_Cashflow.csv", encoding="utf-8-sig")
+    payment_dates = pd.to_datetime(payments["Liability_Date"], format="%d/%m/%Y").dt.date
     for year, summary in enumerate(summaries, start=1):
         row = results.iloc[year]
         assert summary.assets == pytest.approx(row["End market value"] + row["End cash"])
         assert summary.cash_invested == pytest.approx(row["Cash before trade"])
-        liability = "Remaining liability payments" if mode == "cashflow" else "UL reserve"
-        assert summary.liability_value == pytest.approx(row[liability])
+        if mode == "unit_linked":
+            assert summary.liability_value == pytest.approx(row["UL reserve"])
+        else:
+            # The present value of the payments still due, from the same forward rates as the
+            # model's curve of that year. Between whole years the two curves differ slightly
+            due = payment_dates > summary.summary_date
+            assert payments["Liability_Size"][due].sum() == pytest.approx(row["Remaining liability payments"])
+            years = np.array([(payment_date - summary.summary_date).days / 365.25 for payment_date in payment_dates[due]])
+            factors = np.exp(np.interp(year + years, range(len(rates)), log_discount) - log_discount[year])
+            assert summary.liability_value == pytest.approx(payments["Liability_Size"][due] @ factors, rel=2e-3)
         # The 10-year yield in this year that follows from the curve at the start
         growth = (1 + rates[year + 10]) ** (year + 10) / (1 + rates[year]) ** year
         assert summary.risk_free_yield == pytest.approx(growth ** 0.1 - 1, abs=1e-9)

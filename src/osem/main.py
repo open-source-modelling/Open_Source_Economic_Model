@@ -79,6 +79,7 @@ from osem.MainLoop import (
     holdings_market_value,
     sector_market_values,
     remaining_liability_payments,
+    discounted_liability_payments,
     portfolio_total_return,
     assets_exhausted,
     PolicyTables,
@@ -776,16 +777,19 @@ def main() -> None:
         # Nothing is left to decide on the last date, or after every asset had to be sold
         if ask_manager is not None and current_date != settings.end_date and invested > 0:
             logger.info("Ask the manager for the mix of asset classes")
-            liability_column = "UL reserve" if use_unit_linked else "Remaining liability payments"
             ten_year_yield = curves.retrieve_rates(proj_period + 1, np.array([10.0]), "Yield", 0.0)
             assert ten_year_yield is not None
             summary = ManagerSummary(
                 summary_date=current_date,
                 assets=invested + float(bank_account[current_date].iloc[0]),
                 liability_name=(
-                    "Value of the policies" if use_unit_linked else "Payments still due to customers, not discounted"
+                    "Value of the policies" if use_unit_linked else "Present value of the payments still due to customers"
                 ),
-                liability_value=float(summary_df[liability_column].loc[current_date]),
+                liability_value=(
+                    float(summary_df["UL reserve"].loc[current_date])
+                    if use_unit_linked
+                    else discounted_liability_payments(liab_df, current_date, proj_period + 1, curves)
+                ),
                 cash_invested=float(summary_df["Cash before trade"].loc[current_date]),
                 risk_free_yield=float(ten_year_yield["Yield"].iloc[0]),
                 new_bond_spread=new_bond_assumptions.average_corporate_spread(),

@@ -11,6 +11,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, cast
 from dateutil.relativedelta import relativedelta
 from osem.AllocationClasses import AllocationBand, AllocationBands, AllocationCell, AllocationGroup, AssetClass
 from osem.BondClasses import BondPortfolio, FixedCouponBond, bonds_by_asset_id
+from osem.CurvesClass import Curves
 from osem.SectorClass import Sector
 from osem.SocietyClass import Society
 from osem.LiabilityClasses import Liability
@@ -368,6 +369,37 @@ def remaining_liability_payments(cash_flows: pd.DataFrame) -> float:
     for payment_date in cash_flows.columns:
         remaining += sum_series(cash_flows[payment_date])
     return remaining
+
+def discounted_liability_payments(cash_flows: pd.DataFrame, current_date: dt.date, proj_period: int, curves: Curves) -> float:
+    """
+    Give the present value on current_date of the liability cash flows that have not expired yet,
+    discounted with the risk-free curve of that date. Includes any payment scheduled after the end
+    of the modelling window, as remaining_liability_payments does.
+
+    Parameters
+    ----------
+    cash_flows : pd.DataFrame
+        The dataframe of aggregated liability cash flows (absolute amounts, not per unit). Every
+        date must be after current_date
+    current_date : dt.date
+        The date to which the payments are discounted
+    proj_period : int
+        Projection year of current_date (0 at the modelling date); selects the projected curve
+    curves : Curves
+        The calibrated risk-free curves
+
+    Returns
+    -------
+    float
+        Present value of the remaining liability cash flows; 0 if none are left
+    """
+    if cash_flows.columns.empty:
+        return 0.0
+    maturities = np.array([(payment_date - current_date).days / 365.25 for payment_date in cash_flows.columns])
+    discount = curves.retrieve_rates(proj_period, maturities, "Discount", 0.0)
+    assert discount is not None
+    payments = np.array([sum_series(cash_flows[payment_date]) for payment_date in cash_flows.columns])
+    return float(payments @ np.asarray(discount["Discount"], dtype=np.float64))
 
 def portfolio_total_return(start_market_value: float, end_market_value: float, asset_income: float) -> float:
     """
