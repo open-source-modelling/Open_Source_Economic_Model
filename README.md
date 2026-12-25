@@ -6,10 +6,9 @@
   </a>
 </div>
 
-
-<h1 align="center" style="border-botom: none">
+<h1 align="center" style="border-bottom: none">
   <b>
-    🐍 Open-Source Economic Model (OSEM) 🐍     
+    🐍 Open-Source Economic Model (OSEM) 🐍
   </b>
 </h1>
 
@@ -17,124 +16,129 @@
   <a href="https://github.com/open-source-modelling/Open_Source_Economic_Model/actions/workflows/tests.yml"><img src="https://github.com/open-source-modelling/Open_Source_Economic_Model/actions/workflows/tests.yml/badge.svg" alt="Tests"/></a>
 </p>
 
-</br>
+OSEM is an open-source asset-liability model in Python for life insurers and pension funds. These companies collect premiums today and promise payments decades ahead, so they must manage their investments to honour those promises. OSEM uses agent-based modelling concepts to project, year by year:
 
-Financial institutions such as life insurers or pension funds have a fiduciary duty to manage long-term commitments to their customers. They initially collect premiums/contributions from their clients, and in exchange promise to provide a guarantee or a higher return at a further date. A large part of risk management in such companies is focused on making sure that the invested assets are managed in such a way as to guarantee the honouring of all commitments (pensions, annuities, insurance claims etc.). One such tool is an asset-liability model. Such models try to simulate three things simultaneously:
- - Evolution and performance of company's investments
- - Evolution of liabilities
- - The impact on profitability by different trading strategies in response to outflows and inflows throughout time  
+- the value and performance of the investments
+- the liabilities
+- the effect of different trading strategies on the balance sheet
 
-## Description
-The aim of this project is to write an Asset-Liability model that uses agent-based modelling concepts to generate insight on the company's portfolio. All technologies used are open-source and widely used (Python and specific packages such as Pandas, Numpy, Datetime etc.).
-
-Ultimately, OSEM should be able to take as input:
- - Description and size of investments
- - Description of economic factors such as interest rates, credit spreads etc.
- - Description and size of outflows
- - Description of the factor influencing the size and timing of outflows
- - Description of planned new business that a company wishes to include into the projection
-
-OSEM should be able to produce a projection of what would happen to the balance sheet of this company in 5, 10, 20, 50 years. 
-
-## Methodology
-The development of the OSEM model is still very much an ongoing project. However, a draft of the methodology document can be found in the [Documentation] folder as [OSEM pdf] or a [OSEM Jupyter notebook].
-
-Specific deep dives into topics related to the methodology are available as Jupyter notebooks or PDFs in the [`notebooks/`](notebooks/) directory:
- - Yield-curve calibration/projection [Term structure example]
- - Equity pricing [Equity pricing example]
- - Corporate bond pricing [Bond pricing example]
- - Government bond pricing [Government bond pricing example]
- - Total return indices [Total return index example]
- - Unit-linked liabilities [Unit-linked example]
- - Proportional trading, which keeps the cash balance at zero [Trading example]
- - Summary charts [Summary charts example]
-
-See the [`notebooks/README.md`](notebooks/README.md) index for the notebook categories and guidance on adding new exploratory work.
+The project is still in development.
 
 ## Getting started
-So far, we have produced a simple example that can be run using the `osem` package's entry point. It models a fictional life insurer: 376 government bonds, 201 corporate bonds, 417 equities, 15 total return indices and 30m in cash, about 197m in total, backing a book of 35,703 unit-linked policies worth about 184m. Every year it also sells 100 new policies, worth about 0.5m in all, listed in `Input/Unit_Linked_New_Business.csv`. The company starts with assets at 107% of liabilities. With `liability_mode` set to `cashflow` in `Input/Parameters.csv`, the liabilities are instead the 306 payments in `Input/Liability_Cashflow.csv`, about 296m in total. They are scaled so that both modes pay out about 300m over the 30 years of a run. New business is then a fixed premium and payment every year, set in `Input/Cashflow_New_Business.csv` and both 0 for now. See [Inputs and outputs](AGENTS.md#inputs-and-outputs) in `AGENTS.md` for a description of every input file. This example will grow as more development is committed to the main branch.
 
-The production code lives under [`src/osem/`](src/osem/) as an installable package; `main.py` there (`src/osem/main.py`) is the orchestration entry point.
-
-### Install and run
-
-From the repository root (Python 3.10+):
+You need Python 3.10 or later. From the repository root:
 
 ```bash
-pip install -e . && python -m osem.main
+pip install -e .
+python -m osem.main   # or just: osem
 ```
 
-This installs `osem` in editable mode (from `pyproject.toml`, `src`-layout) alongside its dependencies, and runs the model as a module. Equivalently, once installed, the `osem` console script does the same thing:
+Then open `Output/Report.html` in a browser to see the results.
 
-```bash
-osem
-```
+The example in `Input/` is a fictional life insurer whose assets start at 107% of its liabilities:
 
-`Input/Parameters.csv` sets how the model runs, such as the number of years in `n_proj_years`. If `manager_mode` is `llm` in it, the run also needs an account with Anthropic, as described [below](#let-a-language-model-play-the-manager). Set it to `rule` to run the model without one.
+| | What it holds | Value |
+| --- | --- | --- |
+| **Assets** | 376 government bonds, 201 corporate bonds, 417 equities, 15 total return indices and 30m in cash | about 197m |
+| **Liabilities** | 35,703 unit-linked policies | about 184m |
+| **New business** | 100 new policies a year | about 0.5m a year |
 
-Results are written to `Output/Results.csv`, including the market value of each sector at every date. The newly issued bonds that the model bought are listed in `Output/New_Bonds.csv`, the allocation bands that the run used in `Output/Allocation_Bands.csv`, and the decisions of the investment manager, if there is one, in `Output/Manager_Decisions.csv`. Unit-linked runs also write each policy's path to `Output/UL_Policy_History.csv`.
+## Settings
 
-Strategic asset allocation bands go in `Input/Allocation_Bands.csv`: a minimum and maximum weight for any asset class (`Equity`, `Corporate_Bond`, `Government_Bond`, `Total_Return_Index`) or sector, as a share of the invested assets. Every year, after the cash is invested or raised, the model sells what is above its band and buys what is below it, back to the band edge, trading as little as it can. A file with only its header row sets no bands.
+`Input/Parameters.csv` sets how the model runs. The main settings are:
 
-Existing bonds mature, so the model can also buy newly issued ones to stay inside the bands. When a band is breached and more bonds are needed, it buys bonds issued on that date, with the average credit spread of the starting bonds of the same sector. `Input/New_Corporate_Bonds.csv` sets the term in years and the number of coupons a year for each sector, and `Input/New_Government_Bonds.csv` does so for government bonds. A sector without a row gets no new bonds, and a file with only its header row switches that type of bond off.
+| Setting | Value | Meaning |
+| --- | --- | --- |
+| `n_proj_years` | a number | Years to project |
+| `liability_mode` | `unit_linked` | The liabilities are the unit-linked policies |
+| | `cashflow` | The liabilities are the 306 payments in `Liability_Cashflow.csv`, about 296m in total |
+| `manager_mode` | `rule` | No investment manager, only the allocation bands count |
+| | `llm` | A large language model picks the asset mix, see [below](#let-a-language-model-play-the-manager) |
+| | `replay` | The model follows the decisions in `Manager_Decisions.csv`. The ones in the example file are invented and need `n_proj_years` to be 30 |
 
-An investment manager can choose the mix of asset classes every year but the last, instead of the model going back to the nearest band edge. `manager_mode` in `Input/Parameters.csv` sets who that is:
+These files in `Input/` steer the trading and the new business:
 
-- `rule`: there is no manager and only the bands count.
-- `llm`: a large language model plays the manager. See [below](#let-a-language-model-play-the-manager) how to set it up.
-- `replay`: the model follows the decisions in `Input/Manager_Decisions.csv`. It has one row for every date but the last: a share for each of the four asset classes, and a reason. The decisions in the file are invented, to try this out. They are for a run of 30 years, so `n_proj_years` must be 30.
+| File | Contents |
+| --- | --- |
+| `Allocation_Bands.csv` | Minimum and maximum weight of an asset class or sector, as a share of the invested assets |
+| `New_Corporate_Bonds.csv`, `New_Government_Bonds.csv` | Term and coupons a year of the newly issued bonds that the model can buy |
+| `Unit_Linked_New_Business.csv` | Policies sold every year in `unit_linked` mode |
+| `Cashflow_New_Business.csv` | Premium and payment for new business every year in `cashflow` mode, both 0 for now |
 
-If a mix is not inside the bands, the model takes the closest one that is. `Output/Manager_Decisions.csv` has what was asked for, what was used and why. To get the same run again, copy it to `Input/`, set `manager_mode` to `replay` and keep the other inputs.
+A file with only its header row switches that feature off. [AGENTS.md](AGENTS.md#inputs-and-outputs) describes every input file.
 
-Every run also creates `Output/Report.html`. Open it in a browser to see how the assets compare with what they must cover, what moved the balance in any year, how the investments are split across sectors at the start and the end of the run, whether every allocation band was kept, how much was spent on newly issued bonds, what the investment manager decided and why, and in unit-linked runs the reserve movement and each policy's value. The report is a single file that works offline. It is rebuilt from the saved csv files, so you can recreate it without running the model again:
+### How the model trades
+
+Every year the model:
+
+1. Invests spare cash, or sells assets to cover a shortfall. On the last date, spare cash stays in the bank account.
+2. Asks the investment manager, if there is one, for a mix of asset classes (every year but the last). If the mix is outside the bands, the model uses the closest one inside them.
+3. Trades to that mix. Without a manager, it trades as little as it can to bring every weight back inside its band.
+
+When it needs more bonds to get there, the model buys bonds issued on that date, with the average credit spread of the starting bonds of the same sector.
+
+## Results
+
+Every run writes these files to `Output/`:
+
+| File | Contents |
+| --- | --- |
+| `Report.html` | Charts and tables of the whole run, in a single file that works offline |
+| `Results.csv` | Cash flows and market values at every date, also by sector |
+| `New_Bonds.csv` | Newly issued bonds that were bought |
+| `Allocation_Bands.csv` | Allocation bands that were used |
+| `Manager_Decisions.csv` | The mix that the manager asked for, the mix that was used, and why |
+| `UL_Policy_History.csv` | Path of every policy (`unit_linked` mode only) |
+
+To rebuild the report from the csv files without running the model again:
 
 ```bash
 python -c "from osem.ReportClass import create_report; create_report('Output')"
 ```
 
-Charts of the inputs and results of a smaller run can be found in the [Summary pdf]. It uses the small portfolio of the notebooks, over 50 years and in `cashflow` mode, so its figures differ from the example above.
+## Let a language model play the manager
 
-[Summary pdf]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/examples/summary_charts.pdf
-
-### Let a language model play the manager
-
-The manager can be played by a Claude model of Anthropic. This needs two more packages and an account on the [Claude Console](https://platform.claude.com), which pays for the calls:
+A Claude model of Anthropic can play the investment manager. You need two more packages and an account on the [Claude Console](https://platform.claude.com), which pays for the calls:
 
 ```bash
 pip install -e ".[llm]"
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 ```
 
-If an older version of the `anthropic` package is installed, the first command upgrades it. After you set `ANTHROPIC_API_KEY` in Windows, open a new terminal, and restart your editor if you run the model from there.
+After you set `ANTHROPIC_API_KEY` in Windows, open a new terminal or restart your editor. Then set `manager_mode` to `llm` and run the model as usual.
 
-Then set `manager_mode` to `llm` in `Input/Parameters.csv` and run the model as usual. Every year the manager gets a short summary of the fund, and answers with a share for each asset class and a reason.
+| File | Purpose |
+| --- | --- |
+| `Input/Manager_Character.txt` | Says who the manager is, in plain words |
+| `Input/Manager.csv` | Sets the Claude model, and how many past years and decisions the manager sees |
+| `Logs/Manager.log` | Has every summary that was sent, every answer and the model that gave it |
 
-- `Input/Manager_Character.txt` says who the manager is, in plain words. Change it to get another manager.
-- `Input/Manager.csv` sets which model is asked, and how many past years and past decisions the manager sees.
-- `Logs/Manager.log` has every summary that was sent, every answer and the model that gave it. If the model in `Input/Manager.csv` declines to answer, Anthropic asks another of its models.
+Good to know:
 
-The manager sees only what a person could know on that date: the value of the assets and the policies, the cash that was invested, the 10-year yield, the spread of new corporate bonds, the weight and the return of each asset class, and its own last decisions. Only this and the instructions, with the text of the character, are sent to Anthropic, which keeps them for 30 days with Claude Opus 5.6. No customer, policy or single position is sent.
+- **Cost:** a run of 30 years makes 29 calls, an estimated $0.25 to $1 in all with Claude Opus 5.6. For a cheap first try, set `n_proj_years` to 3, which makes 2 calls.
+- **Data:** the manager sees only what a person could know on that date, such as total values, yields, returns and its own last decisions. Only this and the instructions, with the text of the character, are sent to Anthropic, which keeps them for 30 days with Claude Opus 5.6. No customer, policy or single position is sent.
+- **Other models:** if the chosen model declines to answer, Anthropic asks another of its models.
+- **Repeating a run:** answers differ from run to run. To get the same run again, copy `Output/Manager_Decisions.csv` to `Input/`, set `manager_mode` to `replay` and keep the other inputs.
+- **Failed calls:** the run stops and says why, and the years before it are saved.
+- **Limits:** markets in the model are steady and no year is a bad one, so a run does not show how the manager would act in a crisis.
 
-A run of 30 years makes 29 calls, which cost an estimated $0.25 to $1 in all with Claude Opus 5.6. For a cheap first try, set `n_proj_years` to 3, which makes 2 calls. The answers differ from run to run, even with the same inputs, so use `replay` to repeat a run. If a call fails, the run stops and says why, and the years before it are saved.
+## Documentation
 
-The markets in the model are steady: equities earn almost the same return every year, and no year is a bad one. The manager therefore has little to react to, and a run does not show how it would act in a crisis.
+The methodology is described in a draft document ([PDF](Documentation/OSEM_Documentation_draft.pdf), [notebook](Documentation/OSEM_Documentation_draft.ipynb)). These notebooks go deeper into single topics:
 
-## For coding agents
+| Topic | Read | Run |
+| --- | --- | --- |
+| Yield curve calibration and projection | [PDF](notebooks/prototypes/risk_free_curve_projection.pdf) | [notebook](notebooks/prototypes/risk_free_curve_projection.ipynb) |
+| Equity pricing | [PDF](notebooks/prototypes/equity_pricing.pdf) | [notebook](notebooks/prototypes/equity_pricing.ipynb) |
+| Corporate bond pricing | [PDF](notebooks/prototypes/bond_pricing.pdf) | [notebook](notebooks/prototypes/bond_pricing.ipynb) |
+| Government bond pricing | [PDF](notebooks/prototypes/government_bond_pricing.pdf) | [notebook](notebooks/prototypes/government_bond_pricing.ipynb) |
+| Total return indices | [PDF](notebooks/prototypes/total_return_index.pdf) | [notebook](notebooks/prototypes/total_return_index.ipynb) |
+| Unit-linked liabilities | [PDF](notebooks/prototypes/unit_linked.pdf) | [notebook](notebooks/prototypes/unit_linked.ipynb) |
+| Trading | [PDF](notebooks/prototypes/trading.pdf) | [notebook](notebooks/prototypes/trading.ipynb) |
+| Charts of a smaller 50-year run in `cashflow` mode | [PDF](notebooks/examples/summary_charts.pdf) | [notebook](notebooks/examples/summary_charts.ipynb) |
 
-For coding agents, see [AGENTS.md](AGENTS.md) at the repository root. It describes the architecture, methodology, and coding conventions agents should follow when editing this project.
+The [notebooks README](notebooks/README.md) explains how to add a notebook. The code is in [`src/osem/`](src/osem/), and [AGENTS.md](AGENTS.md) describes its architecture and conventions, for coding agents and people alike.
 
-## Ask to the community
-Send us an email at gregor@osmodelling.com with feedback, comments, ideas on what we could do better etc. Do you want to help us on this open source project?
+## Contact
 
-[GitHub Wiki]: https://github.com/open-source-modelling/Open_Source_Economic_Model/wiki/Introduction
-[Documentation]:https://github.com/open-source-modelling/Open_Source_Economic_Model/tree/main/Documentation
-[OSEM pdf]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/Documentation/OSEM_Documentation_draft.pdf
-[OSEM Jupyter notebook]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/Documentation/OSEM_Documentation_draft.ipynb
-[Term structure example]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/risk_free_curve_projection.pdf
-[Equity pricing example]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/equity_pricing.pdf
-[Bond pricing example]: https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/bond_pricing.pdf
-[Government bond pricing example]: https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/government_bond_pricing.pdf
-[Total return index example]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/total_return_index.pdf
-[Unit-linked example]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/unit_linked.pdf
-[Trading example]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/prototypes/trading.pdf
-[Summary charts example]:https://github.com/open-source-modelling/Open_Source_Economic_Model/blob/main/notebooks/examples/summary_charts.pdf
+Send feedback, ideas or an offer to help to gregor@osmodelling.com.
