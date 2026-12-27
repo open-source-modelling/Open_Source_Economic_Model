@@ -49,9 +49,9 @@ class FixedCouponBond:
         Raises
         ------
         ValueError
-            If asset_id is not a non-empty string, units or notional_amount is not greater than
-            0, coupon_rate is outside [0, 1], market_price is negative, frequency is not
-            supported, or maturity_date is not after issue_date
+            If asset_id is not a non-empty string, units, notional_amount or market_price is not
+            greater than 0, coupon_rate is outside [0, 1], frequency is not supported, or
+            maturity_date is not after issue_date
         """
         # Cast to object so the type check below is not dismissed as redundant: callers written
         # when bond ids were integers may still pass one.
@@ -64,8 +64,8 @@ class FixedCouponBond:
             raise ValueError("Coupon rate cannot be greater than 1")
         if self.units <= 0:
             raise ValueError("Units must be greater than 0")
-        if self.market_price < 0:
-            raise ValueError("Market price cannot be negative")
+        if self.market_price <= 0:
+            raise ValueError("Market price must be greater than 0")
         if self.frequency not in [Frequency.MONTHLY, Frequency.QUARTERLY,Frequency.TRIANNUAL, Frequency.BIANNUAL, Frequency.ANNUAL]:
             raise ValueError("Frequency must be either Monthly, Quarterly,Triannual, SemiAnnual or Annual")
         if self.notional_amount <= 0:

@@ -124,15 +124,15 @@ def test_files_with_only_a_header_give_no_terms(tmp_path: Path) -> None:
 @pytest.mark.parametrize("rows, message", [
     ("Corporate_Bond,Financials,0,1\n", "at least 1 year, not 0"),
     ("Corporate_Bond,Financials,-5,1\n", "at least 1 year, not -5"),
-    ("Corporate_Bond,Financials,7.5,1\n", "Term_Years '7.5', which is not a whole number"),
-    ("Corporate_Bond,Financials,,1\n", "Term_Years '', which is not a whole number"),
-    ("Corporate_Bond,Financials\n", "Term_Years None, which is not a whole number"),
-    ("Corporate_Bond,Financials,10,5\n", "Frequency '5', which is not one of .* 1, 2, 3, 4, 12"),
-    ("Corporate_Bond,Financials,10,annual\n", "Frequency 'annual'"),
-    ("Corporate_Bond,Banks,10,1\n", "A row in .* has Sector 'Banks', which is not one of the sectors"),
+    ("Corporate_Bond,Financials,7.5,1\n", "Term_Years must be a whole number, not '7.5'"),
+    ("Corporate_Bond,Financials,,1\n", "Term_Years is empty"),
+    ("Corporate_Bond,Financials\n", "Term_Years is empty"),
+    ("Corporate_Bond,Financials,10,5\n", "Frequency is '5', which is not one of .* 1, 2, 3, 4, 12"),
+    ("Corporate_Bond,Financials,10,annual\n", "Frequency is 'annual'"),
+    ("Corporate_Bond,Banks,10,1\n", "Row 1 of .* Sector is 'Banks', which is not one of the sectors"),
     ("Corporate_Bond,Government,10,1\n", "cannot be in the Government sector"),
     ("Corporate_Bond,Energy,10,1\nCorporate_Bond,Energy,5,1\n", "more than one row for Energy"),
-    ("Government_Bond,Financials,10,1\n", "A row in .* has Asset_Type Government_Bond, .* only hold Corporate_Bond"),
+    ("Government_Bond,Financials,10,1\n", "Row 1 of .* Asset_Type is 'Government_Bond', .* only hold Corporate_Bond"),
 ])
 def test_get_new_corporate_bonds_rejects_bad_rows(tmp_path: Path, rows: str, message: str) -> None:
     with pytest.raises(ValueError, match=message) as error:
@@ -142,11 +142,11 @@ def test_get_new_corporate_bonds_rejects_bad_rows(tmp_path: Path, rows: str, mes
 
 @pytest.mark.parametrize("rows, message", [
     ("Government_Bond,Generic,0,1\n", "at least 1 year, not 0"),
-    ("Government_Bond,Generic,ten,1\n", "Term_Years 'ten', which is not a whole number"),
-    ("Government_Bond,Generic,15,6\n", "Frequency '6', which is not one of"),
+    ("Government_Bond,Generic,ten,1\n", "Term_Years must be a whole number, not 'ten'"),
+    ("Government_Bond,Generic,15,6\n", "Frequency is '6', which is not one of"),
     ("Government_Bond, ,15,1\n", "Issuer country of new government bonds cannot be empty"),
     ("Government_Bond,Italy,15,1\nGovernment_Bond,France,10,1\n", "more than one row"),
-    ("Corporate_Bond,Generic,15,1\n", "A row in .* has Asset_Type Corporate_Bond, .* only hold Government_Bond"),
+    ("Corporate_Bond,Generic,15,1\n", "Row 1 of .* Asset_Type is 'Corporate_Bond', .* only hold Government_Bond"),
 ])
 def test_get_new_government_bonds_rejects_bad_rows(tmp_path: Path, rows: str, message: str) -> None:
     with pytest.raises(ValueError, match=message) as error:

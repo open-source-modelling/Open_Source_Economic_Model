@@ -23,6 +23,14 @@ class Settings:
     end_date: date = field(init=False)
 
     def __post_init__(self) -> None:
+        if self.n_proj_years < 1:
+            raise ValueError(f"n_proj_years must be 1 or more, not {self.n_proj_years}")
+        if self.precision <= 0:
+            raise ValueError(f"Precision must be above 0, not {self.precision}")
+        if self.tau <= 0:
+            raise ValueError(f"Tau must be above 0, not {self.tau}")
+        if self.random_seed < 0:
+            raise ValueError(f"random_seed must be 0 or more, not {self.random_seed}")
         self.end_date = self.modelling_date + relativedelta(years=self.n_proj_years)
         if self.liability_mode not in ("cashflow", "unit_linked"):
             raise ValueError("liability_mode must be 'cashflow' or 'unit_linked'")

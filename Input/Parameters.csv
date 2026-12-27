@@ -1,6 +1,7 @@
 Parameter,Value
 EIOPA_param_file,Input/Param_no_VA.csv
 EIOPA_curves_file,Input/Curves_no_VA.csv
+EIOPA_curves_date,30/09/2026
 country,Slovenia
 n_proj_years,35
 Precision,1.00E-10

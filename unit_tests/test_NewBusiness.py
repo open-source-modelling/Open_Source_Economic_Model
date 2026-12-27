@@ -71,17 +71,17 @@ def test_get_unit_linked_new_business(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("row, message", [
     ("40.5,0,0,50,5000", "40.5"),
-    (",0,0,50,5000", "invalid literal"),
+    (",0,0,50,5000", "Age is empty"),
     ("-1,0,0,50,5000", "Age must be between 0 and 120"),
     ("121,0,0,50,5000", "Age must be between 0 and 120"),
     ("40,2,0,50,5000", "Is_Female must be 0 or 1"),
     ("40,,0,50,5000", "Is_Female must be 0 or 1"),
     ("40,0,0,-1,5000", "Premium must be 0 or more"),
-    ("40,0,0,nan,5000", "Premium must be 0 or more"),
+    ("40,0,0,nan,5000", "Premium must be a number"),
     ("40,0,0,50,-1", "MV must be 0 or more"),
-    ("40,0,0,50,inf", "MV must be 0 or more"),
+    ("40,0,0,50,inf", "MV must be a number"),
     ("40,0,0,50,abc", "abc"),
-    ("40,0,0,50", "NoneType"),
+    ("40,0,0,50", "MV is empty"),
     ("40,0,0,0,0", "cannot both be 0"),
     ("40,0,2,50,5000", "Is_Guaranteed must be 0 or 1, not '2'"),
     ("40,0,,50,5000", "Is_Guaranteed must be 0 or 1, not ''"),
@@ -115,12 +115,12 @@ def test_cashflow_new_business_is_off_without_a_row_or_with_two_zeros(tmp_path: 
 
 @pytest.mark.parametrize("rows, message", [
     ("-1,0", "Premium must be 0 or more"),
-    ("nan,0", "Premium must be 0 or more"),
+    ("nan,0", "Premium must be a number"),
     ("0,-1", "Payment must be 0 or more"),
-    ("0,inf", "Payment must be 0 or more"),
+    ("0,inf", "Payment must be a number"),
     ("abc,0", "abc"),
-    (",0", "could not convert string to float"),
-    ("0", "NoneType"),
+    (",0", "Premium is empty"),
+    ("0", "Payment is empty"),
     ("5,0\n5,0", "more than one row"),
 ])
 def test_bad_cashflow_new_business_is_rejected_with_its_file(tmp_path: Path, rows: str, message: str) -> None:

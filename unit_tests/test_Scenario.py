@@ -36,7 +36,10 @@ def test_every_configuration_names_a_file_with_scenarios(ini: str) -> None:
     # The file can only be read from the folder that the .ini file belongs to
     assert Path(conf.input_scenarios).name == "Scenarios.csv"
     folder = (repository / ini).parent / "Input"
-    assert get_scenarios(str(folder / "Scenarios.csv"), DATES) == {}
+    # Without dates, so that the scenarios in Input/ can be for any year
+    scenarios = get_scenarios(str(folder / "Scenarios.csv"), [])
+    if ini != "ALM.ini":  # The tests and notebooks run without scenarios
+        assert scenarios == {}
 
 
 def test_get_scenarios(tmp_path: Path) -> None:
@@ -69,7 +72,7 @@ def test_get_scenarios(tmp_path: Path) -> None:
     ("con,30/09/2028,-0.3,,,", "The name 'con' cannot be used for a folder"),
     (f"{'x' * 51},30/09/2028,-0.3,,,", "up to 50 letters"),
     ("crash,2028-09-30,-0.3,,,", "2028-09-30"),
-    ("crash,,-0.3,,,", "does not match format"),
+    ("crash,,-0.3,,,", "Date is empty"),
     ("crash,29/09/2028,-0.3,,,", "29/09/2028 is not a projection date. The first one is 30/09/2027"),
     ("crash,30/09/2026,-0.3,,,", "30/09/2026 is not a projection date"),
     ("crash,30/09/2027,-0.2,,,", "crash already has a row for 30/09/2027"),
@@ -77,10 +80,10 @@ def test_get_scenarios(tmp_path: Path) -> None:
     ("crash,30/09/2028,-1,,,", "Equity must be above -1 and at most 1, where 0.01 means 1%, not -1.0"),
     ("crash,30/09/2028,,-30,,", "Total_Return_Index must be above -1 and at most 1, where 0.01 means 1%, not -30.0"),
     ("crash,30/09/2028,15,,,", "Equity must be above -1"),
-    ("crash,30/09/2028,nan,,,", "Equity must be above -1"),
+    ("crash,30/09/2028,nan,,,", "Equity must be a number"),
     ("crash,30/09/2028,,,1,", "Interest_Rate must be from -0.2 to 0.2, where 0.01 means one percentage point, not 1.0"),
     ("crash,30/09/2028,,,,-0.25", "Corporate_Spread must be from -0.2 to 0.2"),
-    ("crash,30/09/2028,,,nan,", "Interest_Rate must be from -0.2"),
+    ("crash,30/09/2028,,,nan,", "Interest_Rate must be a number"),
 ])
 def test_get_scenarios_names_the_row_with_the_mistake(tmp_path: Path, row: str, message: str) -> None:
     with pytest.raises(ValueError) as error:

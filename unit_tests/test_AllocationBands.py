@@ -113,7 +113,7 @@ def test_get_allocation_bands_with_only_a_header_sets_no_band(tmp_path: Path) ->
     ("Asset_Class,Corporate Bond,0.1,0.3\n", "asset class 'Corporate Bond'"),
     ("Sector,Healthcare,0.1,0.3\n", "sector 'Healthcare'"),
     ("Country,Italy,0.1,0.3\n", "Asset_Class or Sector"),
-    ("Sector,Energy,low,0.3\n", "not a number"),
+    ("Sector,Energy,low,0.3\n", "Min_Weight must be a number"),
     ("Sector,Energy,0.4,0.3\n", "above its Max_Weight"),
 ])
 def test_get_allocation_bands_rejects_bad_rows(tmp_path: Path, rows: str, message: str) -> None:

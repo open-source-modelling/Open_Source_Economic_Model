@@ -86,13 +86,13 @@ def test_get_manager_decisions(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("row, message", [
-    ("2028-09-30,0.2,0.2,0.55,0.05,", "does not match format"),
+    ("2028-09-30,0.2,0.2,0.55,0.05,", "Date must be a date"),
     ("30/09/2028,abc,0.2,0.55,0.05,", "abc"),
-    ("30/09/2028,,0.2,0.55,0.05,", "could not convert string to float"),
+    ("30/09/2028,,0.2,0.55,0.05,", "Equity is empty"),
     ("30/09/2028,20,20,55,5,", "Equity weight must be from 0 to 1, not 20"),
     ("30/09/2028,0.2,-0.2,0.55,0.05,", "Corporate_Bond weight must be from 0 to 1"),
-    ("30/09/2028,0.2,0.2,nan,0.05,", "Government_Bond weight must be from 0 to 1"),
-    ("30/09/2028,0.2", "NoneType"),
+    ("30/09/2028,0.2,0.2,nan,0.05,", "Government_Bond must be a number"),
+    ("30/09/2028,0.2", "Corporate_Bond is empty"),
     ("30/09/2027,0.2,0.2,0.55,0.05,", "30/09/2027 already has a decision"),
 ])
 def test_bad_row_is_rejected_with_its_number_and_file(tmp_path: Path, row: str, message: str) -> None:

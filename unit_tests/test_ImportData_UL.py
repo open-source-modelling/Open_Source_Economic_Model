@@ -51,10 +51,10 @@ FUND_HEADER = "Fund_ID,Lapse_Rate,Admin_Fee,Entry_Fee,Premium_Growth,Guaranteed_
         "Fund_ID,Lapse_Rate,Admin_Fee,Entry_Fee,Premium_Growth", "1,0.04,0.01,0.03,0.02",
         "has no Guaranteed_Rate, Guarantee_On_Death, Guarantee_On_Lapse column",
     ),
-    (FUND_HEADER, "1,0.04,0.01,0.03,0.02,,1,1", "could not convert"),
-    (FUND_HEADER, "1,0.04,0.01,0.03,0.02,2%,1,1", "could not convert"),
+    (FUND_HEADER, "1,0.04,0.01,0.03,0.02,,1,1", "Guaranteed_Rate is empty"),
+    (FUND_HEADER, "1,0.04,0.01,0.03,0.02,2%,1,1", "Guaranteed_Rate must be a number"),
     (FUND_HEADER, "1,0.04,0.01,0.03,0.02,-0.01,1,1", "Guaranteed rate"),
-    (FUND_HEADER, "1,0.04,0.01,0.03,0.02,0.02", "Guarantee_On_Death must be 0 or 1, not None"),
+    (FUND_HEADER, "1,0.04,0.01,0.03,0.02,0.02", "Guarantee_On_Death must be 0 or 1, not ''"),
     (FUND_HEADER, "1,0.04,0.01,0.03,0.02,0.02,yes,1", "Guarantee_On_Death must be 0 or 1, not 'yes'"),
     (FUND_HEADER, "1,0.04,0.01,0.03,0.02,0.02,1,", "Guarantee_On_Lapse must be 0 or 1, not ''"),
 ])
@@ -99,6 +99,7 @@ def test_get_settings_liability_mode_present(tmp_path: Path) -> None:
         "Parameter,Value\n"
         "EIOPA_param_file,Input/Param_no_VA.csv\n"
         "EIOPA_curves_file,Input/Curves_no_VA.csv\n"
+        "EIOPA_curves_date,29/04/2023\n"
         "country,Slovenia\n"
         "n_proj_years,50\n"
         "Precision,1E-10\n"

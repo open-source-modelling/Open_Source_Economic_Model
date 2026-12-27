@@ -30,8 +30,7 @@ class EquityShare:
 
     def __post_init__(self) -> None:
         """
-        Check that the share has an asset id and a sector, and uses one of the supported payment
-        frequencies.
+        Check that the share's input values are valid. A share can have 0 units or a price of 0.
 
         Parameters
         ----------
@@ -45,7 +44,9 @@ class EquityShare:
         ------
         ValueError
             If asset_id is not a non-empty string, sector is not a Sector or is Government, or
-            frequency is not monthly, quarterly, triannual, biannual or annual
+            frequency is not monthly, quarterly, triannual, biannual or annual, units or
+            market_price is negative, dividend_yield is not from 0 to 1, or growth_rate is not above
+            -1 and at most 1. A missing value (NaN) fails these checks too
         """
 
         # Cast to object so the type check below is not dismissed as redundant: callers written
@@ -56,6 +57,15 @@ class EquityShare:
         check_sector(self.sector, self.asset_id, government=False)
         if self.frequency not in [Frequency.MONTHLY, Frequency.QUARTERLY, Frequency.TRIANNUAL, Frequency.BIANNUAL, Frequency.ANNUAL]:
             raise ValueError("Frequency must be either Monthly, Quarterly, Triannual, Biannual or Annual")
+        # Written as "not <valid>" so that a NaN, for which every comparison is false, fails too
+        if not self.units >= 0:
+            raise ValueError(f"Units must be 0 or more, not {self.units}")
+        if not self.market_price >= 0:
+            raise ValueError(f"Market price must be 0 or more, not {self.market_price}")
+        if not 0 <= self.dividend_yield <= 1:
+            raise ValueError(f"Dividend yield must be from 0 to 1, where 0.03 means 3%, not {self.dividend_yield}")
+        if not -1 < self.growth_rate <= 1:
+            raise ValueError(f"Growth rate must be above -1 and at most 1, where 0.03 means 3%, not {self.growth_rate}")
         logger.info("Equity class initiated")
 
     # @property Look into what property does

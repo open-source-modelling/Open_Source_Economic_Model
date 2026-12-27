@@ -139,7 +139,7 @@ def test_get_government_bonds_rejects_a_corporate_row(tmp_path: Path)-> None:
     bond_file = tmp_path / "Government_Bond_Portfolio.csv"
     bond_file.write_text(GOV_HEADER + GOV_ROW.format(asset_type="Corporate_Bond"))
 
-    with pytest.raises(ValueError, match="Asset 5004 .* has Asset_Type Corporate_Bond"):
+    with pytest.raises(ValueError, match="Row 1 of .*Asset_ID 5004.*Asset_Type is 'Corporate_Bond'"):
         list(get_government_bonds(str(bond_file)))
 
 
@@ -147,7 +147,7 @@ def test_get_corporate_bonds_rejects_a_government_row(tmp_path: Path)-> None:
     bond_file = tmp_path / "Corporate_Bond_Portfolio.csv"
     bond_file.write_text(CORP_HEADER + CORP_ROW.format(asset_type="Government_Bond"))
 
-    with pytest.raises(ValueError, match="Asset XS0000001234 .* has Asset_Type Government_Bond"):
+    with pytest.raises(ValueError, match="Row 1 of .*Asset_ID XS0000001234.*Asset_Type is 'Government_Bond'"):
         list(get_corporate_bonds(str(bond_file)))
 
 
@@ -230,7 +230,7 @@ def test_get_total_return_indices_rejects_an_equity_row(tmp_path: Path) -> None:
     index_file = tmp_path / "Index_Portfolio.csv"
     index_file.write_text(INDEX_HEADER + INDEX_ROW.format(asset_type="Equity_Share"))
 
-    with pytest.raises(ValueError, match="Asset XXIX00000011 .* has Asset_Type Equity_Share"):
+    with pytest.raises(ValueError, match="Row 1 of .*Asset_ID XXIX00000011.*Asset_Type is 'Equity_Share'"):
         list(get_total_return_indices(str(index_file)))
 
 
@@ -246,19 +246,18 @@ def test_fixture_index_file_holds_the_15_dummy_indices() -> None:
     assert len({index.index_fee for index in indices.values()}) > 1
 
 
-def test_read_sector_ignores_spaces_around_the_value() -> None:
-    row = {"Asset_ID": "XXEQ00011250", "Sector": " Health Care "}
+def test_spaces_around_a_sector_are_ignored(tmp_path: Path) -> None:
+    index_file = tmp_path / "Index_Portfolio.csv"
+    index_file.write_text(INDEX_HEADER + INDEX_ROW.format(asset_type="Total_Return_Index").replace("Industrials", " Health Care "))
 
-    assert read_sector(row, "Equity_Portfolio.csv") is Sector.HEALTH_CARE
+    assert [index.sector for index in get_total_return_indices(str(index_file))] == [Sector.HEALTH_CARE]
 
 
 @pytest.mark.parametrize("value", ["", "   ", "financials", "Financial", "Telecom", "Health_Care"])
 def test_read_sector_rejects_a_value_that_is_not_a_sector(value: str) -> None:
-    row = {"Asset_ID": "XXEQ00011250", "Sector": value}
-
-    # The message names the asset and the file, and lists every allowed spelling
-    with pytest.raises(ValueError, match=r"Asset XXEQ00011250 in Equity_Portfolio.csv has Sector .* Basic Materials, .* Utilities"):
-        read_sector(row, "Equity_Portfolio.csv")
+    # The message lists every allowed spelling
+    with pytest.raises(ValueError, match=r"Sector is .* Basic Materials, .* Utilities"):
+        read_sector({"Asset_ID": "XXEQ00011250", "Sector": value})
 
 
 def test_asset_file_without_sector_column_is_rejected(tmp_path: Path) -> None:

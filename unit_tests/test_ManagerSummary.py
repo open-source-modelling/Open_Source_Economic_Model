@@ -48,7 +48,7 @@ def test_fixture_and_notebook_files_can_be_read(ini: str) -> None:
     ("claude-opus-5-6,-1,3\n", "past years .* cannot be negative: -1"),
     ("claude-opus-5-6,5,-1\n", "past decisions .* cannot be negative: -1"),
     ("claude-opus-5-6,five,3\n", "five"),
-    ("claude-opus-5-6,5\n", "NoneType"),
+    ("claude-opus-5-6,5\n", "Past_Decisions is empty"),
 ])
 def test_bad_settings_are_rejected_with_the_name_of_the_file(tmp_path: Path, rows: str, message: str) -> None:
     with pytest.raises(ValueError, match=message) as error:

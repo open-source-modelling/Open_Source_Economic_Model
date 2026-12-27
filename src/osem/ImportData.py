@@ -1,13 +1,15 @@
 import os
+import math
 import pandas as pd
 import csv
 import configparser
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Set
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 from datetime import date, datetime
 from osem.AllocationClasses import AllocationBand, AllocationBands, AllocationGroup, AssetClass
 from osem.CashClass import Cash
 from osem.SocietyClass import Society
-from osem.BondClasses import CorpBond, GovBond
+from osem.BondClasses import CorpBond, FixedCouponBond, GovBond
 from osem.FrequencyClass import Frequency
 from osem.SectorClass import Sector
 from osem.SettingsClasses import Settings
@@ -131,9 +133,16 @@ def import_SWEiopa(param_file: str, curves_file: str, country: str) -> tuple[pd.
     -------
     tuple
         Tuple with 4 Pandas Series: the liquid maturities, the yield for every maturity in curves_file, the parameters, and the calibration vector for the liquid maturities
+
+    Raises
+    ------
+    ValueError
+        If the country is not in both files, the UFR or a yield is empty, not a number or outside
+        -100% to 100%, or the maturities in curves_file are not 1, 2, 3 and so on
     """
     
     param_raw = pd.read_csv(param_file, sep=",", index_col=0)
+    check_columns(list(param_raw.columns), [country + "_Maturities", country + "_Values"], param_file)
     maturities_country_raw = param_raw.loc[:, country + "_Maturities"].iloc[6:]
     param_country_raw = param_raw.loc[:, country + "_Values"].iloc[6:]
     extra_param = param_raw.loc[:, country + "_Values"].iloc[:6]
@@ -141,7 +150,22 @@ def import_SWEiopa(param_file: str, curves_file: str, country: str) -> tuple[pd.
     maturities_country = maturities_country_raw.loc[relevant_positions]
     Qb = param_country_raw.loc[relevant_positions]
     curve_raw = pd.read_csv(curves_file, sep=",", index_col=0)
+    if country not in curve_raw.columns:
+        raise ValueError(f"{curves_file} has no curve for the country {country}")
     curve_country = curve_raw.loc[:, country]
+    if "UFR" not in extra_param.index:
+        raise ValueError(f"{param_file} has no UFR row above the maturities")
+    with name_place(param_file):
+        ufr = read_number({"UFR": "" if pd.isna(extra_param["UFR"]) else str(extra_param["UFR"])}, "UFR")
+        if not -100 < ufr < 100:
+            raise ValueError(f"UFR must be above -100 and below 100, where 3.3 means 3.3%, not {ufr}")
+    for row_number, (maturity, value) in enumerate(curve_country.items(), start=1):
+        with name_place(f"Row {row_number} of {curves_file}"):
+            if str(maturity) != str(row_number):
+                raise ValueError(f"The maturity must be {row_number}, not {maturity}. There is one row for every year")
+            rate = read_number({country: "" if pd.isna(value) else str(value)}, country)
+            if not -1 < rate < 1:
+                raise ValueError(f"{country} must be above -1 and below 1, where 0.03 means 3%, not {rate}")
     return maturities_country, curve_country, extra_param, Qb
 
 
@@ -172,37 +196,239 @@ def check_columns(fieldnames: Optional[Sequence[str]], columns: List[str], filen
         raise ValueError(f"{filename} has no {', '.join(missing)} column; the columns are {', '.join(columns)}")
 
 
-def describe_row(row: Dict[str, str]) -> str:
+@contextmanager
+def name_place(place: str) -> Iterator[None]:
     """
-    Name a row of an input file in an error message: by its asset id, or as "A row" in a file
-    without an Asset_ID column, such as the two new bond files.
+    Put the place of a wrong input in front of the error message, for every ValueError raised in
+    the with block, also one raised by the class that the row is loaded into.
+
+    Parameters
+    ----------
+    place: str
+        Where the input is, as given by read_rows. Ex. place = "Row 3 of Input/Cash_Portfolio.csv"
+
+    Returns
+    -------
+    Iterator[None]
+        The context manager
+
+    Raises
+    ------
+    ValueError
+        If the with block raises one. Ex. "Row 3 of Input/Cash_Portfolio.csv: Bank_Account is empty"
+    """
+    try:
+        yield
+    except ValueError as error:
+        raise ValueError(f"{place}: {error}") from None
+
+
+def read_rows(filename: str, columns: List[str], id_column: Optional[str] = None) -> Iterator[Tuple[str, Dict[str, str]]]:
+    """
+    Read the rows of an input file, with the place of each one for the error messages. Every csv
+    loader but the one of the EIOPA files reads its file with this function.
+
+    Parameters
+    ----------
+    filename: str
+        Path to the input file
+    columns: List[str]
+        The columns the loader reads. The file can have others. Ex. columns = ["Premium", "Payment"]
+    id_column: Optional[str]
+        The column with the id of the row, if it has one. The id is then part of the place, and
+        must not be empty or occur twice. Ex. id_column = "Asset_ID"
+
+    Returns
+    -------
+    Iterator[Tuple[str, Dict[str, str]]]
+        For each row its place, to pass to name_place, and its cells by column, without the spaces
+        around them. A missing cell is an empty text. The first row below the header is row 1.
+        Ex. "Row 1 of Input/Cash_Portfolio.csv (Asset_ID XEUR00000014)"
+
+    Raises
+    ------
+    ValueError
+        If the file is not saved as UTF-8, a column is missing, a row has more cells than there are
+        columns, or an id is empty or used twice
+    """
+    with open(filename, mode="r", encoding="utf-8-sig", newline="") as csv_file:
+        reader = csv.DictReader(csv_file, restkey="", restval="")
+        try:
+            fieldnames = reader.fieldnames
+            raw_rows: List[Dict[str, Any]] = list(reader)
+        except UnicodeDecodeError:
+            raise ValueError(f"{filename} is not saved as UTF-8. In Excel, save it as 'CSV UTF-8'") from None
+    check_columns(fieldnames, columns, filename)
+    seen_ids: Set[str] = set()
+    for row_number, raw_row in enumerate(raw_rows, start=1):
+        place = f"Row {row_number} of {filename}"
+        # The cells beyond the last column are in a list. Excel can leave empty ones, but one with
+        # a value means that the cells before it have moved, such as by the comma in 1,5
+        extra_cells = [cell for cells in raw_row.values() if isinstance(cells, list) for cell in cells]
+        if any(cell.strip() for cell in extra_cells):
+            raise ValueError(f"{place} has more cells than there are columns. Check it for a comma inside a value")
+        row = {column: cell.strip() for column, cell in raw_row.items() if isinstance(cell, str)}
+        if id_column is not None:
+            with name_place(place):
+                row_id = read_text(row, id_column)
+                if row_id in seen_ids:
+                    raise ValueError(f"{id_column} {row_id} is used more than once")
+            seen_ids.add(row_id)
+            place = f"{place} ({id_column} {row_id})"
+        yield place, row
+
+
+def read_text(row: Dict[str, str], column: str) -> str:
+    """
+    Read a cell that must not be empty.
 
     Parameters
     ----------
     row: Dict[str, str]
-        One row of the input file, as read by csv.DictReader
+        One row of an input file, from read_rows
+    column: str
+        The column to read. Ex. column = "Asset_ID"
 
     Returns
     -------
     str
-        The start of the message. Ex. "Asset XXEQ00011250"
+        The text of the cell
+
+    Raises
+    ------
+    ValueError
+        If the cell is empty
     """
-    return f"Asset {row['Asset_ID']}" if "Asset_ID" in row else "A row"
+    if not row[column]:
+        raise ValueError(f"{column} is empty")
+    return row[column]
 
 
-def check_asset_type(row: Dict[str, str], expected: str, filename: str) -> None:
+def read_number(row: Dict[str, str], column: str) -> float:
     """
-    Check that a row of an asset input file holds the asset type that its loader builds, so that
-    a row placed in the wrong file is reported instead of being read with the wrong columns.
+    Read a cell with a number.
 
     Parameters
     ----------
     row: Dict[str, str]
-        One row of the input file, as read by csv.DictReader
-    expected: str
-        The Asset_Type value the loader accepts. Ex. expected = "Government_Bond"
-    filename: str
-        Path to the input file, used in the error message
+        One row of an input file, from read_rows
+    column: str
+        The column to read. Ex. column = "Units"
+
+    Returns
+    -------
+    float
+        The number
+
+    Raises
+    ------
+    ValueError
+        If the cell is empty or not a number. nan and inf are not numbers here
+    """
+    text = read_text(row, column)
+    try:
+        number = float(text)
+    except ValueError:
+        number = math.nan
+    if not math.isfinite(number):
+        raise ValueError(f"{column} must be a number, such as 0.05, not {text!r}")
+    return number
+
+
+def read_whole_number(row: Dict[str, str], column: str) -> int:
+    """
+    Read a cell with a whole number.
+
+    Parameters
+    ----------
+    row: Dict[str, str]
+        One row of an input file, from read_rows
+    column: str
+        The column to read. Ex. column = "Term_Years"
+
+    Returns
+    -------
+    int
+        The number
+
+    Raises
+    ------
+    ValueError
+        If the cell is empty or not a whole number
+    """
+    text = read_text(row, column)
+    try:
+        return int(text)
+    except ValueError:
+        raise ValueError(f"{column} must be a whole number, not {text!r}") from None
+
+
+def read_date(row: Dict[str, str], column: str) -> date:
+    """
+    Read a cell with a date.
+
+    Parameters
+    ----------
+    row: Dict[str, str]
+        One row of an input file, from read_rows
+    column: str
+        The column to read. Ex. column = "Issue_Date"
+
+    Returns
+    -------
+    date
+        The date
+
+    Raises
+    ------
+    ValueError
+        If the cell is empty or not a date in the form dd/mm/yyyy
+    """
+    text = read_text(row, column)
+    try:
+        return datetime.strptime(text, "%d/%m/%Y").date()
+    except ValueError:
+        raise ValueError(f"{column} must be a date as day/month/year, such as 31/12/2026, not {text!r}") from None
+
+
+def read_yes_no(row: Dict[str, str], column: str) -> bool:
+    """
+    Read a cell with 1 for yes or 0 for no.
+
+    Parameters
+    ----------
+    row: Dict[str, str]
+        One row of an input file, from read_rows
+    column: str
+        The column to read. Ex. column = "Is_Female"
+
+    Returns
+    -------
+    bool
+        True for 1
+
+    Raises
+    ------
+    ValueError
+        If the cell is not 0 or 1
+    """
+    if row[column] not in ("0", "1"):
+        raise ValueError(f"{column} must be 0 or 1, not {row[column]!r}")
+    return row[column] == "1"
+
+
+def check_not_after(column: str, value: date, modelling_date: Optional[date]) -> None:
+    """
+    Check that something that already exists at the modelling date did not start after it.
+
+    Parameters
+    ----------
+    column: str
+        The column of the date, used in the error message. Ex. column = "Birth_Date"
+    value: date
+        The date to check
+    modelling_date: Optional[date]
+        The modelling date, or None to skip the check
 
     Returns
     -------
@@ -211,30 +437,47 @@ def check_asset_type(row: Dict[str, str], expected: str, filename: str) -> None:
     Raises
     ------
     ValueError
-        If the row has no Asset_Type column or its Asset_Type is not expected
+        If value is after modelling_date
     """
-    asset_type = row.get("Asset_Type")
-    if asset_type is None:
-        raise ValueError(f"{filename} has no Asset_Type column; every row must have Asset_Type {expected}")
-    if asset_type != expected:
-        raise ValueError(
-            f"{describe_row(row)} in {filename} has Asset_Type {asset_type}, "
-            f"but this file can only hold {expected} rows"
-        )
+    if modelling_date is not None and value > modelling_date:
+        raise ValueError(f"{column} {value:%d/%m/%Y} is after the modelling date {modelling_date:%d/%m/%Y}")
 
 
-def read_sector(row: Dict[str, str], filename: str) -> Sector:
+def check_asset_type(row: Dict[str, str], expected: str) -> None:
     """
-    Read the Sector column of one row of an asset input file. The value must be spelled exactly
-    as one of the Sector values, such as Health Care; spaces around it are ignored. There is no
-    default: a row without a valid sector is reported.
+    Check that a row of an asset input file holds the asset type that its loader builds, so that
+    a row placed in the wrong file is reported instead of being read with the wrong columns.
 
     Parameters
     ----------
     row: Dict[str, str]
-        One row of the input file, as read by csv.DictReader
-    filename: str
-        Path to the input file, used in the error message
+        One row of the input file, from read_rows
+    expected: str
+        The Asset_Type value the loader accepts. Ex. expected = "Government_Bond"
+
+    Returns
+    -------
+    None
+
+    Raises
+    ------
+    ValueError
+        If the row's Asset_Type is not expected
+    """
+    if row["Asset_Type"] != expected:
+        raise ValueError(f"Asset_Type is {row['Asset_Type']!r}, but this file can only hold {expected} rows")
+
+
+def read_sector(row: Dict[str, str]) -> Sector:
+    """
+    Read the Sector column of one row of an asset input file. The value must be spelled exactly
+    as one of the Sector values, such as Health Care. There is no default: a row without a valid
+    sector is reported.
+
+    Parameters
+    ----------
+    row: Dict[str, str]
+        One row of the input file, from read_rows
 
     Returns
     -------
@@ -244,23 +487,72 @@ def read_sector(row: Dict[str, str], filename: str) -> Sector:
     Raises
     ------
     ValueError
-        If the file has no Sector column, or the row's Sector is empty or not one of the Sector
-        values
+        If the row's Sector is empty or not one of the Sector values
     """
-    if "Sector" not in row:
-        raise ValueError(f"{filename} has no Sector column; every asset needs a sector, such as Financials")
-    value = (row["Sector"] or "").strip()
     try:
-        return Sector(value)
+        return Sector(row["Sector"])
     except ValueError:
         allowed = ", ".join(sector.value for sector in Sector)
+        raise ValueError(f"Sector is {row['Sector']!r}, which is not one of the sectors: {allowed}") from None
+
+
+def read_frequency(row: Dict[str, str]) -> Frequency:
+    """
+    Read the Frequency column of one row of an asset or new bond file: the number of coupons or
+    dividends paid a year.
+
+    Parameters
+    ----------
+    row: Dict[str, str]
+        One row of the input file, from read_rows
+
+    Returns
+    -------
+    Frequency
+        The payment frequency. Ex. Frequency.BIANNUAL for the value 2
+
+    Raises
+    ------
+    ValueError
+        If the value is not one of the Frequency values
+    """
+    try:
+        return Frequency(int(row["Frequency"]))
+    except ValueError:
+        allowed = ", ".join(str(frequency.value) for frequency in Frequency)
         raise ValueError(
-            f"{describe_row(row)} in {filename} has Sector {value!r}, which is not one of the "
-            f"sectors: {allowed}"
+            f"Frequency is {row['Frequency']!r}, which is not one of the numbers of payments a year: {allowed}"
         ) from None
 
 
-def get_corporate_bonds(filename: str) -> Iterator[CorpBond]:
+def check_bond_dates(bond: FixedCouponBond, modelling_date: Optional[date]) -> None:
+    """
+    Check that a bond of the starting portfolio exists at the modelling date.
+
+    Parameters
+    ----------
+    bond: FixedCouponBond
+        The bond
+    modelling_date: Optional[date]
+        The modelling date, or None to skip the check
+
+    Returns
+    -------
+    None
+
+    Raises
+    ------
+    ValueError
+        If the bond is issued after the modelling date, or matures on or before it
+    """
+    check_not_after("Issue_Date", bond.issue_date, modelling_date)
+    if modelling_date is not None and bond.maturity_date <= modelling_date:
+        raise ValueError(
+            f"Maturity_Date {bond.maturity_date:%d/%m/%Y} is not after the modelling date {modelling_date:%d/%m/%Y}"
+        )
+
+
+def get_corporate_bonds(filename: str, modelling_date: Optional[date] = None) -> Iterator[CorpBond]:
     """
     Load the corporate bond input file into a CorpBond generator. Asset_ID is read as text, like
     every asset id.
@@ -269,6 +561,8 @@ def get_corporate_bonds(filename: str) -> Iterator[CorpBond]:
     ----------
     filename: string
         Relative path to the corporate bond input file
+    modelling_date: Optional[date]
+        If given, the bond must have been issued by this date and mature after it
 
     Returns
     -------
@@ -278,34 +572,37 @@ def get_corporate_bonds(filename: str) -> Iterator[CorpBond]:
     Raises
     ------
     ValueError
-        If a row's Asset_Type is not Corporate_Bond, or its Sector is not valid (see read_sector)
+        If a column is missing, an Asset_ID occurs twice, a row's Asset_Type is not Corporate_Bond,
+        or a value is empty, cannot be read or is not allowed (see CorpBond). The message gives the row
     """
-
-    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
-        reader = csv.DictReader(csv_file)
-        for row in reader:
-            check_asset_type(row, "Corporate_Bond", filename)
-            corp_bond = CorpBond(asset_id=row["Asset_ID"].strip(),
+    columns = ["Asset_ID", "Asset_Type", "NACE", "Sector", "Issue_Date", "Maturity_Date", "Notional_Amount",
+               "Coupon_Rate", "Spread_Country", "Spread_Sector", "Z_Spread", "Spread_Stress", "Frequency",
+               "Recovery_Rate", "Default_Probability", "Units", "Market_Price"]
+    for place, row in read_rows(filename, columns, id_column="Asset_ID"):
+        with name_place(place):
+            check_asset_type(row, "Corporate_Bond")
+            corp_bond = CorpBond(asset_id=row["Asset_ID"],
                                  nace=row["NACE"],
-                                 sector=read_sector(row, filename),
+                                 sector=read_sector(row),
                                  issuer=None,
-                                 issue_date=datetime.strptime(row["Issue_Date"], "%d/%m/%Y").date(),
-                                 maturity_date=datetime.strptime(row["Maturity_Date"], "%d/%m/%Y").date(),
-                                 coupon_rate=float(row["Coupon_Rate"]),
-                                 spread_country=float(row["Spread_Country"]),
-                                 spread_sector=float(row["Spread_Sector"]),
-                                 zspread=float(row["Z_Spread"]),
-                                 spread_stress=float(row["Spread_Stress"]),
-                                 notional_amount=float(row["Notional_Amount"]),
-                                 frequency=Frequency(int(row["Frequency"])),
-                                 recovery_rate=float(row["Recovery_Rate"]),
-                                 default_probability=float(row["Default_Probability"]),
-                                 units=float(row["Units"]),
-                                 market_price=float(row["Market_Price"]))
-            yield corp_bond
+                                 issue_date=read_date(row, "Issue_Date"),
+                                 maturity_date=read_date(row, "Maturity_Date"),
+                                 coupon_rate=read_number(row, "Coupon_Rate"),
+                                 spread_country=read_number(row, "Spread_Country"),
+                                 spread_sector=read_number(row, "Spread_Sector"),
+                                 zspread=read_number(row, "Z_Spread"),
+                                 spread_stress=read_number(row, "Spread_Stress"),
+                                 notional_amount=read_number(row, "Notional_Amount"),
+                                 frequency=read_frequency(row),
+                                 recovery_rate=read_number(row, "Recovery_Rate"),
+                                 default_probability=read_number(row, "Default_Probability"),
+                                 units=read_number(row, "Units"),
+                                 market_price=read_number(row, "Market_Price"))
+            check_bond_dates(corp_bond, modelling_date)
+        yield corp_bond
 
 
-def get_government_bonds(filename: str) -> Iterator[GovBond]:
+def get_government_bonds(filename: str, modelling_date: Optional[date] = None) -> Iterator[GovBond]:
     """
     Load the government bond input file into a GovBond generator. Asset_ID is read as text, like
     every asset id.
@@ -314,6 +611,8 @@ def get_government_bonds(filename: str) -> Iterator[GovBond]:
     ----------
     filename: string
         Relative path to the government bond input file
+    modelling_date: Optional[date]
+        If given, the bond must have been issued by this date and mature after it
 
     Returns
     -------
@@ -323,26 +622,28 @@ def get_government_bonds(filename: str) -> Iterator[GovBond]:
     Raises
     ------
     ValueError
-        If a row's Asset_Type is not Government_Bond, or its Sector is not valid (see read_sector).
-        Every government bond's Sector must be Government.
+        If a column is missing, an Asset_ID occurs twice, a row's Asset_Type is not Government_Bond,
+        or a value is empty, cannot be read or is not allowed (see GovBond). Every government bond's
+        Sector must be Government. The message gives the row
     """
-
-    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
-        reader = csv.DictReader(csv_file)
-        for row in reader:
-            check_asset_type(row, "Government_Bond", filename)
-            gov_bond = GovBond(asset_id=row["Asset_ID"].strip(),
+    columns = ["Asset_ID", "Asset_Type", "Issuer_Country", "Sector", "Issue_Date", "Maturity_Date",
+               "Notional_Amount", "Coupon_Rate", "Z_Spread", "Frequency", "Units", "Market_Price"]
+    for place, row in read_rows(filename, columns, id_column="Asset_ID"):
+        with name_place(place):
+            check_asset_type(row, "Government_Bond")
+            gov_bond = GovBond(asset_id=row["Asset_ID"],
                                issuer_country=row["Issuer_Country"],
-                               sector=read_sector(row, filename),
-                               issue_date=datetime.strptime(row["Issue_Date"], "%d/%m/%Y").date(),
-                               maturity_date=datetime.strptime(row["Maturity_Date"], "%d/%m/%Y").date(),
-                               coupon_rate=float(row["Coupon_Rate"]),
-                               notional_amount=float(row["Notional_Amount"]),
-                               zspread=float(row["Z_Spread"]),
-                               frequency=Frequency(int(row["Frequency"])),
-                               units=float(row["Units"]),
-                               market_price=float(row["Market_Price"]))
-            yield gov_bond
+                               sector=read_sector(row),
+                               issue_date=read_date(row, "Issue_Date"),
+                               maturity_date=read_date(row, "Maturity_Date"),
+                               coupon_rate=read_number(row, "Coupon_Rate"),
+                               notional_amount=read_number(row, "Notional_Amount"),
+                               zspread=read_number(row, "Z_Spread"),
+                               frequency=read_frequency(row),
+                               units=read_number(row, "Units"),
+                               market_price=read_number(row, "Market_Price"))
+            check_bond_dates(gov_bond, modelling_date)
+        yield gov_bond
 
 
 def get_total_return_indices(filename: str) -> Iterator[TotalReturnIndex]:
@@ -363,22 +664,22 @@ def get_total_return_indices(filename: str) -> Iterator[TotalReturnIndex]:
     Raises
     ------
     ValueError
-        If a row's Asset_Type is not Total_Return_Index, or its Sector is not valid (see
-        read_sector)
+        If a column is missing, an Asset_ID occurs twice, a row's Asset_Type is not
+        Total_Return_Index, or a value is empty, cannot be read or is not allowed (see
+        TotalReturnIndex). The message gives the row
     """
-
-    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
-        reader = csv.DictReader(csv_file)
-        for row in reader:
-            check_asset_type(row, "Total_Return_Index", filename)
-            total_return_index = TotalReturnIndex(asset_id=row["Asset_ID"].strip(),
-                                                  nace=row["NACE"].strip(),
-                                                  sector=read_sector(row, filename),
-                                                  units=float(row["Units"]),
-                                                  market_price=float(row["Market_Price"]),
-                                                  total_return_rate=float(row["Total_Return_Rate"]),
-                                                  index_fee=float(row["Index_Fee"]))
-            yield total_return_index
+    columns = ["Asset_ID", "Asset_Type", "NACE", "Sector", "Units", "Market_Price", "Total_Return_Rate", "Index_Fee"]
+    for place, row in read_rows(filename, columns, id_column="Asset_ID"):
+        with name_place(place):
+            check_asset_type(row, "Total_Return_Index")
+            total_return_index = TotalReturnIndex(asset_id=row["Asset_ID"],
+                                                  nace=row["NACE"],
+                                                  sector=read_sector(row),
+                                                  units=read_number(row, "Units"),
+                                                  market_price=read_number(row, "Market_Price"),
+                                                  total_return_rate=read_number(row, "Total_Return_Rate"),
+                                                  index_fee=read_number(row, "Index_Fee"))
+        yield total_return_index
 
 
 def get_allocation_bands(filename: str) -> AllocationBands:
@@ -415,103 +716,28 @@ def get_allocation_bands(filename: str) -> AllocationBands:
     """
     columns = ["Group_Type", "Group", "Min_Weight", "Max_Weight"]
     bands: List[AllocationBand] = []
-    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
-        reader = csv.DictReader(csv_file)
-        check_columns(reader.fieldnames, columns, filename)
-        for row in reader:
-            group_type = (row["Group_Type"] or "").strip()
-            value = (row["Group"] or "").strip()
+    for place, row in read_rows(filename, columns):
+        with name_place(place):
+            group_type = row["Group_Type"]
+            value = row["Group"]
             group: AllocationGroup
             if group_type == "Asset_Class":
                 try:
                     group = AssetClass(value)
                 except ValueError:
                     allowed = ", ".join(asset_class.value for asset_class in AssetClass)
-                    raise ValueError(
-                        f"{filename} has a band on asset class {value!r}, which is not one of: {allowed}"
-                    ) from None
+                    raise ValueError(f"The asset class {value!r} is not one of: {allowed}") from None
             elif group_type == "Sector":
                 try:
                     group = Sector(value)
                 except ValueError:
                     allowed = ", ".join(sector.value for sector in Sector)
-                    raise ValueError(
-                        f"{filename} has a band on sector {value!r}, which is not one of: {allowed}"
-                    ) from None
+                    raise ValueError(f"The sector {value!r} is not one of: {allowed}") from None
             else:
-                raise ValueError(
-                    f"{filename} has Group_Type {group_type!r} for {value!r}; it must be Asset_Class or Sector"
-                )
-            try:
-                min_weight = float(row["Min_Weight"])
-                max_weight = float(row["Max_Weight"])
-            except (TypeError, ValueError):
-                raise ValueError(
-                    f"{filename} has a weight that is not a number in the band on {value}: "
-                    f"Min_Weight {row['Min_Weight']!r}, Max_Weight {row['Max_Weight']!r}"
-                ) from None
-            bands.append(AllocationBand(group, min_weight, max_weight))
-    return AllocationBands(bands)
-
-
-def read_term_years(row: Dict[str, str], filename: str) -> int:
-    """
-    Read the Term_Years column of one row of a new bond file.
-
-    Parameters
-    ----------
-    row: Dict[str, str]
-        One row of the input file, as read by csv.DictReader
-    filename: str
-        Path to the input file, used in the error message
-
-    Returns
-    -------
-    int
-        The term in years. Ex. 10
-
-    Raises
-    ------
-    ValueError
-        If the value is empty or not a whole number
-    """
-    try:
-        return int(row["Term_Years"])
-    except (TypeError, ValueError):
-        raise ValueError(
-            f"{describe_row(row)} in {filename} has Term_Years {row['Term_Years']!r}, which is not a whole number"
-        ) from None
-
-
-def read_frequency(row: Dict[str, str], filename: str) -> Frequency:
-    """
-    Read the Frequency column of one row of a new bond file: the number of coupons paid a year.
-
-    Parameters
-    ----------
-    row: Dict[str, str]
-        One row of the input file, as read by csv.DictReader
-    filename: str
-        Path to the input file, used in the error message
-
-    Returns
-    -------
-    Frequency
-        The coupon frequency. Ex. Frequency.BIANNUAL for the value 2
-
-    Raises
-    ------
-    ValueError
-        If the value is not one of the Frequency values
-    """
-    try:
-        return Frequency(int(row["Frequency"]))
-    except (TypeError, ValueError):
-        allowed = ", ".join(str(frequency.value) for frequency in Frequency)
-        raise ValueError(
-            f"{describe_row(row)} in {filename} has Frequency {row['Frequency']!r}, which is not one of the "
-            f"numbers of coupons a year: {allowed}"
-        ) from None
+                raise ValueError(f"Group_Type of {value!r} must be Asset_Class or Sector, not {group_type!r}")
+            bands.append(AllocationBand(group, read_number(row, "Min_Weight"), read_number(row, "Max_Weight")))
+    with name_place(filename):
+        return AllocationBands(bands)
 
 
 def get_new_corporate_bonds(filename: str) -> Dict[Sector, NewCorporateBondTerms]:
@@ -542,20 +768,13 @@ def get_new_corporate_bonds(filename: str) -> Dict[Sector, NewCorporateBondTerms
     """
     columns = ["Asset_Type", "Sector", "Term_Years", "Frequency"]
     terms: Dict[Sector, NewCorporateBondTerms] = {}
-    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
-        reader = csv.DictReader(csv_file)
-        check_columns(reader.fieldnames, columns, filename)
-        for row in reader:
-            check_asset_type(row, "Corporate_Bond", filename)
-            sector = read_sector(row, filename)
-            term_years = read_term_years(row, filename)
-            frequency = read_frequency(row, filename)
+    for place, row in read_rows(filename, columns):
+        with name_place(place):
+            check_asset_type(row, "Corporate_Bond")
+            sector = read_sector(row)
             if sector in terms:
-                raise ValueError(f"{filename} has more than one row for {sector}; each sector can have only one")
-            try:
-                terms[sector] = NewCorporateBondTerms(sector, term_years, frequency)
-            except ValueError as error:
-                raise ValueError(f"{filename}: {error}") from None
+                raise ValueError(f"There is more than one row for {sector}; each sector can have only one")
+            terms[sector] = NewCorporateBondTerms(sector, read_whole_number(row, "Term_Years"), read_frequency(row))
     return terms
 
 
@@ -586,19 +805,14 @@ def get_new_government_bonds(filename: str) -> Optional[NewGovernmentBondTerms]:
     """
     columns = ["Asset_Type", "Issuer_Country", "Term_Years", "Frequency"]
     terms: Optional[NewGovernmentBondTerms] = None
-    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
-        reader = csv.DictReader(csv_file)
-        check_columns(reader.fieldnames, columns, filename)
-        for row in reader:
-            check_asset_type(row, "Government_Bond", filename)
+    for place, row in read_rows(filename, columns):
+        with name_place(place):
+            check_asset_type(row, "Government_Bond")
             if terms is not None:
-                raise ValueError(f"{filename} has more than one row; all new government bonds have the same terms")
-            term_years = read_term_years(row, filename)
-            frequency = read_frequency(row, filename)
-            try:
-                terms = NewGovernmentBondTerms((row["Issuer_Country"] or "").strip(), term_years, frequency)
-            except ValueError as error:
-                raise ValueError(f"{filename}: {error}") from None
+                raise ValueError("There is more than one row; all new government bonds have the same terms")
+            terms = NewGovernmentBondTerms(
+                row["Issuer_Country"], read_whole_number(row, "Term_Years"), read_frequency(row)
+            )
     return terms
 
 
@@ -627,25 +841,21 @@ def get_manager_settings(settings_file: str, character_file: str) -> ManagerSett
         If a column is missing, there is not exactly one row, or a value is empty, not a whole
         number or not allowed (see ManagerSettings)
     """
-    with open(settings_file, mode="r", encoding="utf-8-sig") as csv_file:
-        reader = csv.DictReader(csv_file)
-        check_columns(reader.fieldnames, ["Model", "Past_Years", "Past_Decisions"], settings_file)
-        rows = list(reader)
+    rows = list(read_rows(settings_file, ["Model", "Past_Years", "Past_Decisions"]))
     if len(rows) != 1:
         raise ValueError(f"{settings_file} must have exactly one row, not {len(rows)}")
     with open(character_file, mode="r", encoding="utf-8-sig") as text_file:
         character = text_file.read().strip()
     if not character:
         raise ValueError(f"{character_file} is empty. It must say who the manager is")
-    try:
+    place, row = rows[0]
+    with name_place(place):
         return ManagerSettings(
-            model=rows[0]["Model"].strip(),
-            past_years=int(rows[0]["Past_Years"]),
-            past_decisions=int(rows[0]["Past_Decisions"]),
+            model=row["Model"],
+            past_years=read_whole_number(row, "Past_Years"),
+            past_decisions=read_whole_number(row, "Past_Decisions"),
             character=character,
         )
-    except (TypeError, ValueError) as error:  # A row that is cut short gives None, a TypeError
-        raise ValueError(f"{settings_file}: {error}") from None
 
 
 def get_manager_decisions(filename: str, decision_dates: Sequence[date]) -> Dict[date, ManagerDecision]:
@@ -678,21 +888,17 @@ def get_manager_decisions(filename: str, decision_dates: Sequence[date]) -> Dict
         date has more than one row, or the dates are not exactly those in decision_dates
     """
     decisions: Dict[date, ManagerDecision] = {}
-    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
-        reader = csv.DictReader(csv_file)
-        check_columns(reader.fieldnames, ["Date", *(asset_class.value for asset_class in AssetClass), "Reason"], filename)
-        for row_number, row in enumerate(reader, start=1):
-            try:
-                decision = ManagerDecision(
-                    decision_date=datetime.strptime(row["Date"], "%d/%m/%Y").date(),
-                    weights={asset_class: float(row[asset_class.value]) for asset_class in AssetClass},
-                    reason=(row["Reason"] or "").strip(),
-                )
-                if decision.decision_date in decisions:
-                    raise ValueError(f"{row['Date']} already has a decision")
-            except (TypeError, ValueError) as error:  # A row that is cut short gives None, a TypeError
-                raise ValueError(f"Row {row_number} of {filename}: {error}") from None
-            decisions[decision.decision_date] = decision
+    columns = ["Date", *(asset_class.value for asset_class in AssetClass), "Reason"]
+    for place, row in read_rows(filename, columns):
+        with name_place(place):
+            decision = ManagerDecision(
+                decision_date=read_date(row, "Date"),
+                weights={asset_class: read_number(row, asset_class.value) for asset_class in AssetClass},
+                reason=row["Reason"],
+            )
+            if decision.decision_date in decisions:
+                raise ValueError(f"{row['Date']} already has a decision")
+        decisions[decision.decision_date] = decision
 
     missing = [a_date for a_date in decision_dates if a_date not in decisions]
     if missing:
@@ -743,46 +949,37 @@ def get_scenarios(filename: str, projection_dates: Sequence[date]) -> Dict[str, 
     # What happens in each scenario by date, also in a scenario of which no row is kept
     years_by_name: Dict[str, Dict[date, ScenarioYear]] = {}
     dates_read: Dict[str, Set[date]] = {}
-    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
-        reader = csv.DictReader(csv_file)
-        check_columns(reader.fieldnames, ["Scenario", "Date", *SCENARIO_COLUMNS], filename)
-        for row_number, row in enumerate(reader, start=1):
-            try:
-                name = (row["Scenario"] or "").strip()
-                Scenario(name)  # Raises if the name is not allowed
-                years = years_by_name.setdefault(name, {})
-                spelling = next(other for other in years_by_name if other.lower() == name.lower())
-                if spelling != name:  # Windows would save both in the same folder
-                    raise ValueError(f"The scenario {name} is spelled {spelling} in an earlier row")
-                year_end = datetime.strptime((row["Date"] or "").strip(), "%d/%m/%Y").date()
-                changes = {
-                    field: float(row[column]) if (row[column] or "").strip() else None
-                    for column, field in SCENARIO_COLUMNS.items()
-                }
-                year = ScenarioYear(**changes)
-                if year_end in dates_read.setdefault(name, set()):
-                    raise ValueError(f"{name} already has a row for {year_end:%d/%m/%Y}")
-                dates_read[name].add(year_end)
-                if year_end in projection_dates:
-                    years[year_end] = year
-                elif projection_dates and year_end < projection_dates[-1]:
-                    raise ValueError(
-                        f"{year_end:%d/%m/%Y} is not a projection date. The first one is "
-                        f"{projection_dates[0]:%d/%m/%Y}, and the others follow a year apart"
-                    )
-                else:
-                    logger.warning(
-                        f"Row {row_number} of {filename} is left out: {year_end:%d/%m/%Y} is after the end of the run"
-                    )
-            except ValueError as error:
-                raise ValueError(f"Row {row_number} of {filename}: {error}") from None
-    try:
+    for place, row in read_rows(filename, ["Scenario", "Date", *SCENARIO_COLUMNS]):
+        with name_place(place):
+            name = row["Scenario"]
+            Scenario(name)  # Raises if the name is not allowed
+            years = years_by_name.setdefault(name, {})
+            spelling = next(other for other in years_by_name if other.lower() == name.lower())
+            if spelling != name:  # Windows would save both in the same folder
+                raise ValueError(f"The scenario {name} is spelled {spelling} in an earlier row")
+            year_end = read_date(row, "Date")
+            changes = {
+                field: read_number(row, column) if row[column] else None
+                for column, field in SCENARIO_COLUMNS.items()
+            }
+            year = ScenarioYear(**changes)
+            if year_end in dates_read.setdefault(name, set()):
+                raise ValueError(f"{name} already has a row for {year_end:%d/%m/%Y}")
+            dates_read[name].add(year_end)
+            if year_end in projection_dates:
+                years[year_end] = year
+            elif projection_dates and year_end < projection_dates[-1]:
+                raise ValueError(
+                    f"{year_end:%d/%m/%Y} is not a projection date. The first one is "
+                    f"{projection_dates[0]:%d/%m/%Y}, and the others follow a year apart"
+                )
+            else:
+                logger.warning(f"{place} is left out: {year_end:%d/%m/%Y} is after the end of the run")
+    with name_place(filename):
         return {name: Scenario(name, years) for name, years in years_by_name.items()}
-    except ValueError as error:
-        raise ValueError(f"{filename}: {error}") from None
 
 
-def get_equity_share(filename: str) -> Iterator[EquityShare]:
+def get_equity_share(filename: str, modelling_date: Optional[date] = None) -> Iterator[EquityShare]:
     """
     Load an equity input file into an EquityShare class generator. Each Asset_ID must be unique.
 
@@ -790,6 +987,8 @@ def get_equity_share(filename: str) -> Iterator[EquityShare]:
     ----------
     filename: string
         Relative path to the equity input file
+    modelling_date: Optional[date]
+        If given, the share must have been issued by this date
 
     Returns
     -------
@@ -799,31 +998,28 @@ def get_equity_share(filename: str) -> Iterator[EquityShare]:
     Raises
     ------
     ValueError
-        If a row's Sector is not valid (see read_sector) or an Asset_ID occurs more than once
+        If a column is missing, an Asset_ID occurs twice, or a value is empty, cannot be read or is
+        not allowed (see EquityShare). The message gives the row
     """
-
-    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
-        reader = csv.DictReader(csv_file)
-        seen_ids: set[str] = set()
-        for row in reader:
-            asset_id = row["Asset_ID"].strip()
-            if asset_id in seen_ids:
-                raise ValueError(f"Equity asset ID {asset_id} is used more than once in {filename}")
-            seen_ids.add(asset_id)
-            equity_share = EquityShare(asset_id=asset_id,
+    columns = ["Asset_ID", "NACE", "Sector", "Issue_Date", "Dividend_Yield", "Frequency", "Units", "Market_Price",
+               "Growth_Rate", "Spread_Country", "Spread_Sector", "Spread_Stress"]
+    for place, row in read_rows(filename, columns, id_column="Asset_ID"):
+        with name_place(place):
+            equity_share = EquityShare(asset_id=row["Asset_ID"],
                                        nace=row["NACE"],
-                                       sector=read_sector(row, filename),
+                                       sector=read_sector(row),
                                        issuer=None,
-                                       issue_date=datetime.strptime(row["Issue_Date"], "%d/%m/%Y").date(),
-                                       dividend_yield=float(row["Dividend_Yield"]),
-                                       frequency=Frequency(int(row["Frequency"])),
-                                       units = float(row["Units"]),
-                                       market_price=float(row["Market_Price"]),
-                                       growth_rate=float(row["Growth_Rate"]),
-                                       spread_country=float(row["Spread_Country"]),
-                                       spread_sector=float(row["Spread_Sector"]),
-                                       spread_stress=float(row["Spread_Stress"]))
-            yield equity_share
+                                       issue_date=read_date(row, "Issue_Date"),
+                                       dividend_yield=read_number(row, "Dividend_Yield"),
+                                       frequency=read_frequency(row),
+                                       units=read_number(row, "Units"),
+                                       market_price=read_number(row, "Market_Price"),
+                                       growth_rate=read_number(row, "Growth_Rate"),
+                                       spread_country=read_number(row, "Spread_Country"),
+                                       spread_sector=read_number(row, "Spread_Sector"),
+                                       spread_stress=read_number(row, "Spread_Stress"))
+            check_not_after("Issue_Date", equity_share.issue_date, modelling_date)
+        yield equity_share
 
 
 def get_cash(filename: str) -> Cash:
@@ -844,46 +1040,55 @@ def get_cash(filename: str) -> Cash:
     Raises
     ------
     ValueError
-        If the file has no data row
+        If a column is missing, there is not exactly one row, or a value is empty or not a number
     """
+    rows = list(read_rows(filename, ["Asset_ID", "Bank_Account"], id_column="Asset_ID"))
+    if len(rows) != 1:
+        raise ValueError(f"{filename} must have exactly one row, not {len(rows)}")
+    place, row = rows[0]
+    with name_place(place):
+        return Cash(asset_id=row["Asset_ID"], bank_account=read_number(row, "Bank_Account"))
 
-    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
-        reader = csv.DictReader(csv_file)
-        cash: Optional[Cash] = None
-        for row in reader:
-            cash = Cash(asset_id=row["Asset_ID"].strip(),
-                        bank_account=float(row["Bank_Account"]))
-        if cash is None:
-            raise ValueError(f"No cash row found in {filename}")
-        return cash
-        
 
-def get_liability(filename: str) -> Liability:
+def get_liability(filename: str, modelling_date: Optional[date] = None) -> Liability:
     """
-    Load the liability cash-flow input file into a Liability object.
+    Load the liability cash-flow input file into a Liability object. Every amount is a payment to
+    the customers, as a positive number.
 
     Parameters
     ----------
     filename: string
         Relative path to the liability cash flows input file
+    modelling_date: Optional[date]
+        If given, no payment can be before this date
 
     Returns
     -------
     Liability
         A Liability instance with cash flow dates and amounts from the CSV
 
+    Raises
+    ------
+    ValueError
+        If a column is missing, a date or an amount is empty or cannot be read, an amount is
+        negative, or a payment is before the modelling date. The message gives the row
     """
     liability_id = 1  # To Remove and abstract away
-    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
-        reader = csv.DictReader(csv_file)
-        cash_flow_series: list[float] = []
-        cash_flow_date: list[date] = []
-        for row in reader:
-            cash_flow_date.append(datetime.strptime(row["Liability_Date"], '%d/%m/%Y').date())
-            cash_flow_series.append(float(row["Liability_Size"]))
-        liabilities = Liability(liability_id=liability_id, cash_flow_dates=cash_flow_date,
-                                cash_flow_series=cash_flow_series)
-        return liabilities
+    cash_flow_series: list[float] = []
+    cash_flow_date: list[date] = []
+    for place, row in read_rows(filename, ["Liability_Date", "Liability_Size"]):
+        with name_place(place):
+            payment_date = read_date(row, "Liability_Date")
+            if modelling_date is not None and payment_date < modelling_date:
+                raise ValueError(
+                    f"Liability_Date {payment_date:%d/%m/%Y} is before the modelling date {modelling_date:%d/%m/%Y}"
+                )
+            amount = read_number(row, "Liability_Size")
+            if amount < 0:
+                raise ValueError(f"Liability_Size must be 0 or more, not {amount}. A payment is a positive number")
+        cash_flow_date.append(payment_date)
+        cash_flow_series.append(amount)
+    return Liability(liability_id=liability_id, cash_flow_dates=cash_flow_date, cash_flow_series=cash_flow_series)
 
 
 def get_cashflow_new_business(filename: str) -> NewBusinessCashFlow:
@@ -910,18 +1115,14 @@ def get_cashflow_new_business(filename: str) -> NewBusinessCashFlow:
         If a column is missing, there is more than one row, or a value is empty, not a number or
         not allowed (see NewBusinessCashFlow)
     """
-    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
-        reader = csv.DictReader(csv_file)
-        check_columns(reader.fieldnames, ["Premium", "Payment"], filename)
-        rows = list(reader)
+    rows = list(read_rows(filename, ["Premium", "Payment"]))
     if not rows:
         return NewBusinessCashFlow(premium=0.0, payment=0.0)
     if len(rows) > 1:
         raise ValueError(f"{filename} has more than one row; the amounts are the same on every projection date")
-    try:
-        return NewBusinessCashFlow(premium=float(rows[0]["Premium"]), payment=float(rows[0]["Payment"]))
-    except (TypeError, ValueError) as error:  # A row that is cut short gives None, a TypeError
-        raise ValueError(f"{filename}: {error}") from None
+    place, row = rows[0]
+    with name_place(place):
+        return NewBusinessCashFlow(premium=read_number(row, "Premium"), payment=read_number(row, "Payment"))
 
 
 def get_settings(filename: str) -> Settings:
@@ -938,29 +1139,43 @@ def get_settings(filename: str) -> Settings:
     Settings
         A populated Settings class
 
+    Raises
+    ------
+    ValueError
+        If a parameter is missing or there twice, a value is empty, cannot be read or is not
+        allowed (see Settings), or the EIOPA curves are of another date than the modelling date
     """
-    with open(filename, mode="r", encoding="utf-8-sig") as csvfile:
-        read_dict: dict[str, str] = {}
-        reader = csv.DictReader(csvfile)
-        for row in reader:
-            read_dict[row["Parameter"]] = row["Value"]
+    names = ["EIOPA_param_file", "EIOPA_curves_file", "EIOPA_curves_date", "country", "n_proj_years", "Precision",
+             "Tau", "Modelling_Date", "liability_mode", "random_seed", "manager_mode", "scenario"]
+    values: Dict[str, str] = {
+        row["Parameter"]: row["Value"] for _, row in read_rows(filename, ["Parameter", "Value"], id_column="Parameter")
+    }
+    with name_place(filename):
+        missing = [name for name in names if name not in values]
+        if missing:
+            raise ValueError(f"There is no row for {', '.join(missing)}")
+        settings = Settings(EIOPA_param_file=read_text(values, "EIOPA_param_file"),
+                            EIOPA_curves_file=read_text(values, "EIOPA_curves_file"),
+                            country=read_text(values, "country"),
+                            n_proj_years=read_whole_number(values, "n_proj_years"),
+                            precision=read_number(values, "Precision"),
+                            tau=read_number(values, "Tau"),
+                            modelling_date=read_date(values, "Modelling_Date"),
+                            liability_mode=read_text(values, "liability_mode"),
+                            random_seed=read_whole_number(values, "random_seed"),
+                            manager_mode=read_text(values, "manager_mode"),
+                            scenario=read_text(values, "scenario"))
+        # The curve files hold no date, so the parameter says which month was downloaded
+        curves_date = read_date(values, "EIOPA_curves_date")
+        if curves_date != settings.modelling_date:
+            raise ValueError(
+                f"Modelling_Date is {settings.modelling_date:%d/%m/%Y}, but EIOPA_curves_date is "
+                f"{curves_date:%d/%m/%Y}. The run must start on the date of its interest rate curves"
+            )
+    return settings
 
-        setting = Settings(EIOPA_param_file=read_dict["EIOPA_param_file"],
-                           EIOPA_curves_file=read_dict["EIOPA_curves_file"],
-                           country=read_dict["country"],
-                           n_proj_years=int(read_dict["n_proj_years"]),
-                           precision=float(read_dict["Precision"]),
-                           tau=float(read_dict["Tau"]),
-                           modelling_date=datetime.strptime(read_dict["Modelling_Date"], '%d/%m/%Y').date(),
-                           liability_mode=read_dict["liability_mode"].strip(),
-                           random_seed=int(read_dict["random_seed"]),
-                           manager_mode=read_dict["manager_mode"].strip(),
-                           scenario=read_dict["scenario"].strip())
 
-        return setting
-
-
-def get_unit_linked_policies(filename: str) -> Iterator[UnitLinkedPolicy]:
+def get_unit_linked_policies(filename: str, modelling_date: Optional[date] = None) -> Iterator[UnitLinkedPolicy]:
     """
     Load unit-linked in-force policies from CSV into a UnitLinkedPolicy generator.
 
@@ -968,6 +1183,8 @@ def get_unit_linked_policies(filename: str) -> Iterator[UnitLinkedPolicy]:
     ----------
     filename: string
         Relative path to the unit-linked policies input file
+    modelling_date: Optional[date]
+        If given, every customer must be from 0 to 120 years old on this date
 
     Returns
     -------
@@ -977,28 +1194,32 @@ def get_unit_linked_policies(filename: str) -> Iterator[UnitLinkedPolicy]:
     Raises
     ------
     ValueError
-        If two rows have the same policy ID, or a value is not allowed (see UnitLinkedPolicy), such
-        as a GV above 0 for a policy without a guarantee.
+        If a column is missing, two rows have the same policy ID, or a value is empty, cannot be
+        read or is not allowed (see UnitLinkedPolicy), such as a GV above 0 for a policy without a
+        guarantee. The message gives the row
     """
-
-    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
-        reader = csv.DictReader(csv_file)
-        seen_ids: set[int] = set()
-        for row in reader:
-            policy_id = int(row["Policy_ID"])
-            if policy_id in seen_ids:
-                raise ValueError(f"Policy ID {policy_id} is used more than once in {filename}")
-            seen_ids.add(policy_id)
+    columns = ["Policy_ID", "Birth_Date", "Is_Female", "Is_Guaranteed", "Premium", "MV", "GV"]
+    seen_ids: Set[int] = set()
+    for place, row in read_rows(filename, columns, id_column="Policy_ID"):
+        with name_place(place):
             policy = UnitLinkedPolicy(
-                policy_id=policy_id,
-                birth_date=datetime.strptime(row["Birth_Date"], "%d/%m/%Y").date(),
-                is_female=bool(int(row["Is_Female"])),
-                is_guaranteed=bool(int(row["Is_Guaranteed"])),
-                premium=float(row["Premium"]),
-                mv=float(row["MV"]),
-                gv=float(row["GV"]),
+                policy_id=read_whole_number(row, "Policy_ID"),
+                birth_date=read_date(row, "Birth_Date"),
+                is_female=read_yes_no(row, "Is_Female"),
+                is_guaranteed=read_yes_no(row, "Is_Guaranteed"),
+                premium=read_number(row, "Premium"),
+                mv=read_number(row, "MV"),
+                gv=read_number(row, "GV"),
             )
-            yield policy
+            if policy.policy_id in seen_ids:  # As a number, because 01001 is the same policy as 1001
+                raise ValueError(f"Policy_ID {policy.policy_id} is used more than once")
+            seen_ids.add(policy.policy_id)
+            check_not_after("Birth_Date", policy.birth_date, modelling_date)
+            if modelling_date is not None and policy.age_at(modelling_date) > 120:
+                raise ValueError(
+                    f"Birth_Date {policy.birth_date:%d/%m/%Y} makes the customer older than 120 on the modelling date"
+                )
+        yield policy
 
 
 def get_unit_linked_new_business(filename: str) -> List[NewBusinessPolicy]:
@@ -1028,25 +1249,17 @@ def get_unit_linked_new_business(filename: str) -> List[NewBusinessPolicy]:
         gives the row, counting the first one below the header as row 1
     """
     profile: List[NewBusinessPolicy] = []
-    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
-        reader = csv.DictReader(csv_file)
-        check_columns(reader.fieldnames, ["Age", "Is_Female", "Is_Guaranteed", "Premium", "MV"], filename)
-        for row_number, row in enumerate(reader, start=1):
-            try:
-                for column in ("Is_Female", "Is_Guaranteed"):
-                    if (row[column] or "").strip() not in ("0", "1"):
-                        raise ValueError(f"{column} must be 0 or 1, not {row[column]!r}")
-                profile.append(
-                    NewBusinessPolicy(
-                        age=int(row["Age"]),
-                        is_female=row["Is_Female"].strip() == "1",
-                        is_guaranteed=row["Is_Guaranteed"].strip() == "1",
-                        premium=float(row["Premium"]),
-                        mv=float(row["MV"]),
-                    )
+    for place, row in read_rows(filename, ["Age", "Is_Female", "Is_Guaranteed", "Premium", "MV"]):
+        with name_place(place):
+            profile.append(
+                NewBusinessPolicy(
+                    age=read_whole_number(row, "Age"),
+                    is_female=read_yes_no(row, "Is_Female"),
+                    is_guaranteed=read_yes_no(row, "Is_Guaranteed"),
+                    premium=read_number(row, "Premium"),
+                    mv=read_number(row, "MV"),
                 )
-            except (TypeError, ValueError) as error:  # A row that is cut short gives None, a TypeError
-                raise ValueError(f"Row {row_number} of {filename}: {error}") from None
+            )
     return profile
 
 
@@ -1062,41 +1275,31 @@ def get_unit_linked_fund(filename: str) -> UnitLinkedFund:
     Returns
     -------
     UnitLinkedFund
-        Fund parameters from the first CSV data row
+        Fund parameters from the only CSV data row
 
     Raises
     ------
     ValueError
         If a column is missing, a value is empty, not a number or not allowed (see UnitLinkedFund),
-        or the file has no data row
+        or the file does not have exactly one data row
     """
-
-    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
-        reader = csv.DictReader(csv_file)
-        check_columns(
-            reader.fieldnames,
-            ["Fund_ID", "Lapse_Rate", "Admin_Fee", "Entry_Fee", "Premium_Growth", "Guaranteed_Rate",
-             "Guarantee_On_Death", "Guarantee_On_Lapse"],
-            filename,
+    columns = ["Fund_ID", "Lapse_Rate", "Admin_Fee", "Entry_Fee", "Premium_Growth", "Guaranteed_Rate",
+               "Guarantee_On_Death", "Guarantee_On_Lapse"]
+    rows = list(read_rows(filename, columns))
+    if len(rows) != 1:
+        raise ValueError(f"{filename} must have exactly one row, not {len(rows)}")
+    place, row = rows[0]
+    with name_place(place):
+        return UnitLinkedFund(
+            fund_id=read_whole_number(row, "Fund_ID"),
+            lapse_rate=read_number(row, "Lapse_Rate"),
+            admin_fee=read_number(row, "Admin_Fee"),
+            entry_fee=read_number(row, "Entry_Fee"),
+            premium_growth=read_number(row, "Premium_Growth"),
+            guaranteed_rate=read_number(row, "Guaranteed_Rate"),
+            guarantee_on_death=read_yes_no(row, "Guarantee_On_Death"),
+            guarantee_on_lapse=read_yes_no(row, "Guarantee_On_Lapse"),
         )
-        for row in reader:
-            try:
-                for column in ("Guarantee_On_Death", "Guarantee_On_Lapse"):
-                    if (row[column] or "").strip() not in ("0", "1"):
-                        raise ValueError(f"{column} must be 0 or 1, not {row[column]!r}")
-                return UnitLinkedFund(
-                    fund_id=int(row["Fund_ID"]),
-                    lapse_rate=float(row["Lapse_Rate"]),
-                    admin_fee=float(row["Admin_Fee"]),
-                    entry_fee=float(row["Entry_Fee"]),
-                    premium_growth=float(row["Premium_Growth"]),
-                    guaranteed_rate=float(row["Guaranteed_Rate"]),
-                    guarantee_on_death=row["Guarantee_On_Death"].strip() == "1",
-                    guarantee_on_lapse=row["Guarantee_On_Lapse"].strip() == "1",
-                )
-            except (TypeError, ValueError) as error:  # A row that is cut short gives None, a TypeError
-                raise ValueError(f"{filename}: {error}") from None
-    raise ValueError(f"No fund row found in {filename}")
 
 
 def get_society(filename: str) -> Society:
@@ -1112,8 +1315,30 @@ def get_society(filename: str) -> Society:
     -------
     Society
         Populated Society with male and female mortality series
-    """
 
-    mortality_df = pd.read_csv(filename, encoding="utf-8-sig", index_col="AGE",
-                           dtype={"MALE": float, "FEMALE": float})
-    return Society(mortality_male=mortality_df["MALE"], mortality_female=mortality_df["FEMALE"])
+    Raises
+    ------
+    ValueError
+        If a column is missing, there are no rows, a value is empty or cannot be read, the ages do
+        not follow each other in steps of 1, or a rate is not from 0 to 1. The message gives the row
+    """
+    ages: List[int] = []
+    rates: Dict[str, List[float]] = {"MALE": [], "FEMALE": []}
+    for place, row in read_rows(filename, ["AGE", *rates]):
+        with name_place(place):
+            age = read_whole_number(row, "AGE")
+            if ages and age != ages[-1] + 1:
+                raise ValueError(f"AGE must be {ages[-1] + 1}, one more than in the row before, not {age}")
+            ages.append(age)
+            for column, column_rates in rates.items():
+                rate = read_number(row, column)
+                if not 0 <= rate <= 1:
+                    raise ValueError(f"{column} must be from 0 to 1, not {rate}")
+                column_rates.append(rate)
+    if not ages:
+        raise ValueError(f"{filename} has no rows")
+    index = pd.Index(ages, name="AGE")
+    return Society(
+        mortality_male=pd.Series(rates["MALE"], index=index, name="MALE", dtype=float),
+        mortality_female=pd.Series(rates["FEMALE"], index=index, name="FEMALE", dtype=float),
+    )

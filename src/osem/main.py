@@ -179,6 +179,72 @@ def save_results(
     )
 
 
+def check_inputs(conf: Configuration, settings: Settings, dates_of_interest: pd.Series) -> None:
+    """
+    Read every other input file that the run uses, so that a wrong input stops it before anything
+    is calculated or saved. Input/Parameters.csv and the scenarios are read before. The files of
+    the other liability_mode and manager_mode are not read, as they can belong to another run.
+
+    Parameters
+    ----------
+    conf: Configuration
+        The names of the input files
+    settings: Settings
+        The run parameters
+    dates_of_interest: pd.Series
+        Every projection date, the first one first
+
+    Returns
+    -------
+    None
+
+    Raises
+    ------
+    ValueError
+        If an input is missing, cannot be read or is not allowed. The message names the file and,
+        for a mistake in a row, the row
+    ImportError
+        If an LLM is the manager and the anthropic package is not installed
+    """
+    modelling_date = settings.modelling_date
+    import_SWEiopa(settings.EIOPA_param_file, settings.EIOPA_curves_file, settings.country)
+
+    get_cash(conf.input_cash_portfolio)
+    equities = list(get_equity_share(conf.input_equity_portfolio, modelling_date))
+    for equity_share in equities:
+        if equity_share.market_price == 0 and equity_share.units > 0:
+            logger.warning(
+                f"Asset {equity_share.asset_id} in {conf.input_equity_portfolio} has {equity_share.units:g} units "
+                "but a Market_Price of 0, so it counts as worth nothing"
+            )
+    bonds: List[FixedCouponBond] = list(get_corporate_bonds(conf.input_corporate_bond_portfolio, modelling_date))
+    bonds += get_government_bonds(conf.input_government_bond_portfolio, modelling_date)
+    check_unique_asset_ids({
+        "equity": [equity_share.asset_id for equity_share in equities],
+        "bond": bonds_by_asset_id(bonds),
+        "index": indices_by_asset_id(get_total_return_indices(conf.input_index_portfolio)),
+    })
+
+    get_allocation_bands(conf.input_allocation_bands)
+    get_new_corporate_bonds(conf.input_new_corporate_bonds)
+    get_new_government_bonds(conf.input_new_government_bonds)
+    if settings.manager_mode == "llm":
+        import osem.LLMManagerClass  # noqa: F401  Raises if the anthropic package is not installed
+        get_manager_settings(conf.input_manager_settings, conf.input_manager_character)
+    elif settings.manager_mode == "replay":
+        get_manager_decisions(conf.input_manager_decisions, dates_of_interest.tolist()[:-1])
+
+    if settings.liability_mode == "unit_linked":
+        for _ in get_unit_linked_policies(conf.input_unit_linked_policies, modelling_date):
+            pass  # Reading a policy checks it
+        get_unit_linked_fund(conf.input_unit_linked_fund)
+        get_unit_linked_new_business(conf.input_unit_linked_new_business)
+        get_society(conf.input_mortality)
+    else:
+        get_liability(conf.input_liability_cashflow, modelling_date)
+        get_cashflow_new_business(conf.input_cashflow_new_business)
+
+
 def run_model(
     conf: Configuration,
     settings: Settings,
@@ -264,7 +330,7 @@ def run_model(
     )
     
     # Curves object with information about term structure
-    curves = Curves(extra_param["UFR"]/100, settings.precision, settings.tau, settings.modelling_date,
+    curves = Curves(float(extra_param["UFR"])/100, settings.precision, settings.tau, settings.modelling_date,
                     settings.country)
     logger.info("Process risk free rate curve")
     curves.set_observed_term_structure(
@@ -1075,8 +1141,8 @@ def main() -> None:
     Raises
     ------
     ValueError
-        If there are more projection dates than projected curve years, or the scenario of the run is
-        not in the scenario file
+        If an input file has a mistake (see check_inputs), there are more projection dates than
+        projected curve years, or the scenario of the run is not in the scenario file
     ImportError, ManagerCallError, RuntimeError
         If the run cannot start or has to stop early, see run_model
     """
@@ -1115,6 +1181,8 @@ def main() -> None:
     # Read also for the normal run, so that a mistake in the file never waits until it is used
     logger.info("Import the scenarios")
     scenarios = get_scenarios(conf.input_scenarios, dates_of_interest.tolist())
+    logger.info("Check the other input files")
+    check_inputs(conf, settings, dates_of_interest)
     scenario: Optional[Scenario] = None
     if settings.scenario == ALL_SCENARIOS:
         if not scenarios:

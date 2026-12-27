@@ -126,7 +126,7 @@ def test_is_frozen(gov_bond: GovBond):
         ({"coupon_rate": -0.01}, "Coupon rate cannot be negative"),
         ({"coupon_rate": 1.5}, "Coupon rate cannot be greater than 1"),
         ({"units": 0}, "Units must be greater than 0"),
-        ({"market_price": -1}, "Market price cannot be negative"),
+        ({"market_price": -1}, "Market price must be greater than 0"),
         ({"frequency": 6}, "Frequency must be either"),
         ({"notional_amount": 0}, "Notional amount must be greater than 0"),
         ({"maturity_date": date(2020, 6, 30)}, "Maturity date cannot be before issue date"),

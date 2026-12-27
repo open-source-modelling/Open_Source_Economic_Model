@@ -59,6 +59,8 @@ The example in `Input/` is a fictional life insurer whose assets start at 107% o
 | | a name | The bad or good years of this scenario happen, see [below](#try-bad-market-years) |
 | | `all` | Runs the model without a scenario and with each one in the file, and compares them |
 
+After you replace the interest rate curves in `Curves_no_VA.csv` and `Param_no_VA.csv`, set both `EIOPA_curves_date` and `Modelling_Date` to the date of the new curves. The run stops if the two differ.
+
 These files in `Input/` steer the markets, the trading and the new business:
 
 | File | Contents |
@@ -71,6 +73,16 @@ These files in `Input/` steer the markets, the trading and the new business:
 | `Cashflow_New_Business.csv` | Premium and payment for new business every year in `cashflow` mode, both 0 for now |
 
 A file with only its header row switches that feature off. [AGENTS.md](AGENTS.md#inputs-and-outputs) describes every input file.
+
+### Wrong inputs
+
+Before it calculates anything, the model checks every input file that the run uses. If something is wrong, such as an empty cell, a negative number of shares or a customer born after the modelling date, the run stops and says where:
+
+```
+Row 1 of Input/Equity_Portfolio.csv (Asset_ID XXEQ00011250): Units must be 0 or more, not -23.0
+```
+
+Row 1 is the first row below the header, so it is row 2 in Excel. The model stops at the first mistake it finds. It cannot recognise a value that is wrong but possible.
 
 ### How the model trades
 
@@ -122,7 +134,7 @@ Then set `scenario` in `Input/Parameters.csv` to a name from the file, such as `
 - **Empty cells:** nothing unusual happens.
 - **Manager:** a scenario works with every `manager_mode`. The manager sees a bad year only when it is over, and nothing of what comes later.
 
-The file has no scenarios to begin with, because which years are bad, and how bad, is your assumption.
+The three scenarios above are in the file as examples. Replace them with your own, because which years are bad, and how bad, is your assumption.
 
 The model does not revalue the liabilities when interest rates change. In `cashflow` mode, the payments stay the same, so lower rates first look like good news: the bonds gain value. The cost shows in later years, when the money is reinvested at lower rates.
 
