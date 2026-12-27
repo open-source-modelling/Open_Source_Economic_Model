@@ -91,7 +91,6 @@ from osem.MainLoop import (
     assets_exhausted,
     PolicyTables,
     add_new_policies,
-    new_business_rng,
     process_unit_linked_period,
     record_policy_history,
 )
@@ -461,8 +460,7 @@ def run_model(
     company_account = pd.DataFrame()
 
     ul_mv_df = ul_gv_df = ul_premium_df = pd.DataFrame([])
-    # The policies sold during the run have their own tables. In the same tables, they would shift
-    # the random draws of the opening policies, and so change which of them die or lapse
+    # The policies sold during the run have their own tables, as the results also show their reserve
     nb_profile: List[NewBusinessPolicy] = []
     nb_policies: Dict[int, UnitLinkedPolicy] = {}
     nb_tables = PolicyTables(mv=pd.DataFrame(), gv=pd.DataFrame(), premium=pd.DataFrame())
@@ -845,7 +843,6 @@ def run_model(
                 society=society,
                 random_seed=settings.random_seed,
                 proj_period=proj_period,
-                rng=new_business_rng(settings.random_seed, proj_period),
             )
             # The results cover both groups of policies
             ul_cfs = {name: amount + nb_cfs[name] for name, amount in ul_cfs.items()}

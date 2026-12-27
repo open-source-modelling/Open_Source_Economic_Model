@@ -486,7 +486,7 @@
         </div>
         <div class="concept-card">
           <h4>Random seed</h4>
-          <p>Fixed <code>random_seed</code> in Parameters.csv ensures reproducible sampling across runs with identical inputs. The seed of each period is <code>random_seed</code> plus the number of the period, so seeds that are close to each other reuse the same numbers in different years. Policies sold during the run have a separate sequence.</p>
+          <p>Fixed <code>random_seed</code> in Parameters.csv ensures reproducible sampling across runs with identical inputs. Every policy has its own number for death and for lapse in each period, which follows only from the seed, the period and the policy id. So one policy never changes the luck of another one.</p>
         </div>
       </div>
 
@@ -582,7 +582,7 @@
       <table>
         <thead><tr><th>Parameter</th><th>Example</th><th>Description</th></tr></thead>
         <tbody>
-          <tr><td>random_seed</td><td>42</td><td>Integer seed for reproducible per-policy mortality and lapse draws. For independent runs, choose seeds that are further apart than the number of projection years</td></tr>
+          <tr><td>random_seed</td><td>42</td><td>Integer seed for reproducible per-policy mortality and lapse draws. Any other seed gives an independent run</td></tr>
           <tr><td>liability_mode</td><td>unit_linked</td><td><code>cashflow</code> or <code>unit_linked</code>. Required, there is no default</td></tr>
         </tbody>
       </table>
@@ -691,19 +691,19 @@
       <div class="formula-card">
         <span class="step-num">4</span><h4>Mortality sampling (stochastic)</h4>
         <div class="formula">For each active policy: q<sub>annual</sub> ← mortality_table[sex, age] &nbsp;;&nbsp; q<sub>period</sub> ← 1 − (1 − q<sub>annual</sub>)<sup>time_frac</sup><br>
-        Draw u ~ Uniform(0,1) from the sequence of the period (seed = random_seed + number of the period, counted from 0). If u &lt; q<sub>period</sub>: bank_account −= MV ; company_account −= max(GV − MV, 0) if Guarantee_On_Death = 1 ; remove policy. Else: keep MV unchanged.</div>
+        Draw u ~ Uniform(0,1), the policy's own number for death in this period. If u &lt; q<sub>period</sub>: bank_account −= MV ; company_account −= max(GV − MV, 0) if Guarantee_On_Death = 1 ; remove policy. Else: keep MV unchanged.</div>
       </div>
       <div class="formula-card">
         <span class="step-num">5</span><h4>Lapse sampling (survivors only)</h4>
         <div class="formula">lapse<sub>period</sub> ← 1 − (1 − lapse_rate)<sup>time_frac</sup><br>
-        For each remaining policy: draw u ~ Uniform(0,1). If u &lt; lapse<sub>period</sub>: bank_account −= MV ; company_account −= max(GV − MV, 0) if Guarantee_On_Lapse = 1 ; remove policy. Else: keep MV unchanged.</div>
+        For each remaining policy: draw u ~ Uniform(0,1), the policy's own number for lapse in this period. If u &lt; lapse<sub>period</sub>: bank_account −= MV ; company_account −= max(GV − MV, 0) if Guarantee_On_Lapse = 1 ; remove policy. Else: keep MV unchanged.</div>
       </div>
       <div class="formula-card">
         <span class="step-num">6</span><h4>New policies</h4>
         <div class="formula">For each row of Unit_Linked_New_Business.csv: initial_premium ← MV / (1 − entry_fee) &nbsp;;&nbsp; entry_fee_cash ← initial_premium − MV<br>
         bank_account += initial_premium ; bank_account −= entry_fee_cash ; company_account += entry_fee_cash<br>
         Add a policy with this MV and Premium, and GV = MV if Is_Guaranteed = 1</div>
-        <p style="font-size:0.85rem;color:var(--text-muted);margin:0.5rem 0 0">New policies join at the end of the period, so their first return, yearly premium, admin fee and chance of death or lapse come in the next one. Assets and reserve both rise by the opening MV, so the surplus does not change when they join. They have their own random draws, so they do not change which of the opening policies die or lapse.</p>
+        <p style="font-size:0.85rem;color:var(--text-muted);margin:0.5rem 0 0">New policies join at the end of the period, so their first return, yearly premium, admin fee and chance of death or lapse come in the next one. Assets and reserve both rise by the opening MV, so the surplus does not change when they join. Every policy has its own random draws, so they do not change which of the opening policies die or lapse.</p>
       </div>
       <div class="formula-card">
         <span class="step-num">7</span><h4>Reserve</h4>

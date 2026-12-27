@@ -98,7 +98,7 @@ bank_account −= admin_fee_cash
 company_account += admin_fee_cash
 ```
 
-**Mortality (stochastic, period-scaled):** For each active policy, using the period's random numbers
+**Mortality (stochastic, period-scaled):** For each active policy, using its own random number
 (see [Random seed](#random-seed)):
 ```
 age ← floor((current_date − birth_date).days / 365.25)
@@ -155,8 +155,8 @@ policy. The same set is sold each time. A file with only the header row sells no
 - **From then on they are ordinary policies**, with the same premium growth, fees and lapse rate, and the
   same [guarantee](#guarantees) if they have one. Their ids follow the highest id of the policy file.
 - **Birth date:** `Age` years and 6 months before joining, so that the age formula above gives `Age` on joining.
-- **Random draws:** the policies sold during the run have their own random sequence, derived from
-  `random_seed`. So selling new policies does not change which of the opening policies die or lapse.
+- **Random draws:** every policy has its own (see [Random seed](#random-seed)). So selling new policies does
+  not change which of the opening policies die or lapse.
 
 ## Guarantees
 
@@ -199,12 +199,15 @@ later years.
 `Parameters.csv` includes `random_seed` (integer). Same seed and inputs produce identical
 death/lapse outcomes across runs.
 
-Every period starts its own sequence of random numbers. For the opening policies its seed is
-`random_seed` plus the number of the period, counted from 0. So a run with seed 43 uses the numbers
-of a run with seed 42 again, one year earlier. To compare independent runs, choose seeds that are
-further apart than the number of projection years. The policies sold during the run have a separate
-sequence in every period, whose seed is a text made from `random_seed` and the number of the period,
-so seeds that are close to each other do not share numbers there.
+In every period, each policy has one random number for death and one for lapse. They follow only from
+`random_seed`, the number of the period (counted from 0), the type of exit and the `Policy_ID`:
+```
+u ← BLAKE2b-64("<random_seed> <period> <Death or Lapse> <Policy_ID>") / 2^64, cut off to 53 bits
+```
+BLAKE2b is a standard hash function. It turns the text into a number that looks random, and into the same
+number on every computer. So what happens to one policy never changes the luck of another one. Two runs with
+different lapse rates, or with and without new policies, differ only by what was changed, and not also by
+chance. Every other seed gives new numbers for all policies, also a seed right next to the first one.
 
 ## Cash and reporting sign convention
 

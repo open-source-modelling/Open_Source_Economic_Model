@@ -1,5 +1,4 @@
 import os
-import random
 from datetime import date
 from pathlib import Path
 
@@ -8,7 +7,7 @@ from dateutil.relativedelta import relativedelta
 
 from osem.ImportData import get_cashflow_new_business, get_configuration, get_unit_linked_new_business
 from osem.LiabilityClasses import NewBusinessCashFlow
-from osem.MainLoop import PolicyTables, add_new_policies, new_business_rng
+from osem.MainLoop import PolicyTables, add_new_policies
 from osem.UnitLinkedClasses import (
     NewBusinessPolicy,
     UnitLinkedFund,
@@ -227,13 +226,3 @@ def test_add_new_policies_rejects_an_id_that_was_used_before() -> None:
         add_new_policies(JOINING_DATE, _tables([], JOINING_DATE), {1: first}, [first])
     with pytest.raises(ValueError, match="already in use: 2"):
         add_new_policies(JOINING_DATE, _tables([], JOINING_DATE), {}, [second, second])
-
-
-def test_new_business_draws_are_their_own_and_repeatable() -> None:
-    draw = new_business_rng(42, 3).random()
-
-    assert new_business_rng(42, 3).random() == draw
-    assert new_business_rng(42, 4).random() != draw
-    assert new_business_rng(43, 3).random() != draw
-    # The opening policies draw from random_seed + proj_period
-    assert random.Random(42 + 3).random() != draw

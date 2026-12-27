@@ -883,7 +883,7 @@ def test_main_first_year_of_a_new_policy_comes_after_joining(tmp_path: Path, mon
 
 def test_main_new_policies_do_not_disturb_the_opening_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     results, history, _ = _run_with_new_business(tmp_path / "without", monkeypatch, [])
-    # Many policies, so that some die or lapse and would shift the draws if they were shared
+    # Many policies, so that some of them die or lapse
     new_results, new_history, _ = _run_with_new_business(tmp_path / "with", monkeypatch, NEW_POLICIES * 10)
     again_results, again_history, _ = _run_with_new_business(tmp_path / "again", monkeypatch, NEW_POLICIES * 10)
 

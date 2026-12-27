@@ -1,6 +1,7 @@
 from dataclasses import replace
 from datetime import date
 import random
+from typing import Callable
 
 import pandas as pd
 import pytest
@@ -14,6 +15,7 @@ from osem.MainLoop import (
     apply_admin_fees,
     apply_mortality,
     apply_lapse,
+    exit_draws,
     find_policy_exits,
     process_unit_linked_period,
     record_policy_history,
@@ -168,12 +170,8 @@ def test_apply_mortality_forced_draw_removes_policies(policies: dict[int, UnitLi
     gv[current] = gv[previous]
     prem[current] = prem[previous]
 
-    class AlwaysDie:
-        def random(self):
-            return 0.0
-
     mv, gv, prem, death, deaths = apply_mortality(
-        mv, gv, prem, policies, society, current, 1.0, AlwaysDie()
+        mv, gv, prem, policies, society, current, 1.0, lambda policy_id: 0.0
     )
     assert deaths == 2
     assert death == pytest.approx(300000.0)
@@ -192,12 +190,8 @@ def test_apply_lapse_forced_survive_keeps_policies(policies: dict[int, UnitLinke
     gv[current] = gv[previous]
     prem[current] = prem[previous]
 
-    class AlwaysSurvive:
-        def random(self):
-            return 0.99
-
     mv, gv, prem, surrender, lapses = apply_lapse(
-        mv, gv, prem, fund, current, 1.0, AlwaysSurvive()
+        mv, gv, prem, fund, current, 1.0, lambda policy_id: 0.99
     )
     assert lapses == 0
     assert surrender == 0.0
@@ -213,12 +207,8 @@ def test_apply_lapse_forced_draw_removes_policies(policies: dict[int, UnitLinked
     gv[current] = gv[previous]
     prem[current] = prem[previous]
 
-    class AlwaysLapse:
-        def random(self):
-            return 0.0
-
     mv, gv, prem, surrender, lapses = apply_lapse(
-        mv, gv, prem, fund, current, 1.0, AlwaysLapse()
+        mv, gv, prem, fund, current, 1.0, lambda policy_id: 0.0
     )
     assert lapses == 2
     assert surrender == pytest.approx(300000.0)
@@ -237,10 +227,8 @@ def test_dead_policy_not_resurrected_by_next_period_premium(policies: dict[int, 
     t1 = date(2024, 4, 28)
     t2 = date(2025, 4, 28)
     mv, gv, prem = _state(t0, policies)
-
-    class AlwaysDie:
-        def random(self):
-            return 0.0
+    # Everybody dies in the first period
+    society = Society(mortality_male=pd.Series([1.0] * 121), mortality_female=pd.Series([1.0] * 121))
 
     mv, gv, prem, cfs, _ = process_unit_linked_period(
         current_date=t1,
@@ -255,15 +243,10 @@ def test_dead_policy_not_resurrected_by_next_period_premium(policies: dict[int, 
         society=society,
         random_seed=42,
         proj_period=1,
-        rng=AlwaysDie(),
     )
     assert cfs["deaths"] == 2
     assert cfs["in_force"] == 0
     assert mv.empty
-
-    class AlwaysSurvive:
-        def random(self):
-            return 0.99
 
     mv, gv, prem, cfs2, _ = process_unit_linked_period(
         current_date=t2,
@@ -278,7 +261,6 @@ def test_dead_policy_not_resurrected_by_next_period_premium(policies: dict[int, 
         society=society,
         random_seed=42,
         proj_period=2,
-        rng=AlwaysSurvive(),
     )
     # No policies left to capitalize, receive premium, or be sampled again
     assert cfs2["gross_premium"] == 0.0
@@ -288,14 +270,11 @@ def test_dead_policy_not_resurrected_by_next_period_premium(policies: dict[int, 
     assert mv.empty
 
 
-def test_process_unit_linked_period_orchestrator(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society)-> None:
+def test_process_unit_linked_period_orchestrator(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society, monkeypatch: pytest.MonkeyPatch)-> None:
     previous = date(2023, 4, 29)
     current = date(2024, 4, 28)
     mv, gv, prem = _state(previous, policies)
-
-    class SurviveAll:
-        def random(self):
-            return 0.99
+    monkeypatch.setattr("osem.MainLoop.exit_draws", _draws_for({}))
 
     mv, gv, prem, cfs, _ = process_unit_linked_period(
         current_date=current,
@@ -310,7 +289,6 @@ def test_process_unit_linked_period_orchestrator(policies: dict[int, UnitLinkedP
         society=society,
         random_seed=42,
         proj_period=1,
-        rng=SurviveAll(),
     )
 
     assert cfs["deaths"] == 0
@@ -347,64 +325,117 @@ def test_reproducibility_same_seed(policies: dict[int, UnitLinkedPolicy], fund: 
     assert run_once(42) == run_once(42)
 
 
-class _FixedDraws:
-    """Returns the given draws in order, so a test can pick who dies and who lapses."""
+def test_a_draw_follows_only_from_seed_period_exit_type_and_policy() -> None:
+    draw = exit_draws(42, 3, "Death")
+    first = draw(10010012)
 
-    def __init__(self, draws: list[float]):
-        self.draws = iter(draws)
+    # Other policies asked for in between do not change it
+    draw(1)
+    assert draw(10010012) == exit_draws(42, 3, "Death")(10010012) == first
+    others = [exit_draws(42, 3, "Lapse"), exit_draws(42, 4, "Death"), exit_draws(43, 3, "Death"), exit_draws(43, 2, "Death")]
+    assert first not in [other(10010012) for other in others]
+    # The same number on every computer and with every version of Python
+    assert first == 0.2974906590341255
 
-    def random(self) -> float:
-        return next(self.draws)
+
+def test_draws_are_spread_evenly_from_0_to_1() -> None:
+    draw = exit_draws(42, 0, "Lapse")
+    draws = pd.Series([draw(policy_id) for policy_id in range(20_000)])
+
+    assert ((draws >= 0.0) & (draws < 1.0)).all()
+    # 2,000 are expected in each tenth, with a standard deviation of about 42
+    assert (draws * 10).astype(int).value_counts().between(1_800, 2_200).all()
+    # A policy that is likely to die is not also likely to lapse
+    deaths = exit_draws(42, 0, "Death")
+    assert abs(draws.corr(pd.Series([deaths(policy_id) for policy_id in range(20_000)]))) < 0.03
 
 
-def _run_period(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society, draws: list[float])-> tuple[date, pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, float], list]:
+def test_more_lapses_or_deaths_change_nothing_for_the_other_policies(fund: UnitLinkedFund) -> None:
+    policies = {
+        policy_id: UnitLinkedPolicy(policy_id, date(1970, 1, 1), policy_id % 2 == 0, False, 100.0, 1000.0, 0.0)
+        for policy_id in range(1, 1001)
+    }
+
+    def exits_by_policy(lapse_rate: float, mortality: float) -> dict[int, tuple[int, str]]:
+        """The period and the type of every exit, when the rates are other than usual in the first period only."""
+        exits_found: dict[int, tuple[int, str]] = {}
+        mv, gv, premium = _state(date(2026, 9, 30), policies)
+        for period in range(5):
+            rate, q = (lapse_rate, mortality) if period == 0 else (0.03, 0.01)
+            table = pd.Series([q] * 121)
+            mv, gv, premium, _, exits = process_unit_linked_period(
+                current_date=date(2027 + period, 9, 30), previous_date=date(2026 + period, 9, 30),
+                portfolio_return=0.05, time=1.0, mv_df=mv, gv_df=gv, premium_df=premium, policies=policies,
+                fund=replace(fund, lapse_rate=rate), society=Society(mortality_male=table, mortality_female=table),
+                random_seed=42, proj_period=period,
+            )
+            exits_found.update({policy_exit.policy_id: (period, policy_exit.exit_type) for policy_exit in exits})
+        return exits_found
+
+    usual = exits_by_policy(0.03, 0.01)
+    for lapse_rate, mortality, exit_type in ((0.2, 0.01, "Lapse"), (0.03, 0.1, "Death")):
+        stressed = exits_by_policy(lapse_rate, mortality)
+        changed = {policy_id for policy_id in policies if usual.get(policy_id) != stressed.get(policy_id)}
+        assert len(changed) > 50
+        # Only policies that now leave in the first period have another fate
+        assert all(stressed[policy_id] == (0, exit_type) for policy_id in changed)
+
+
+def _draws_for(exits: dict[int, str]) -> Callable[[int, int, str], Callable[[int], float]]:
+    """Stands in for exit_draws, so a test can pick who dies and who lapses. Everybody else stays."""
+    return lambda random_seed, proj_period, exit_type: (
+        lambda policy_id: 0.0 if exits.get(policy_id) == exit_type else 0.99
+    )
+
+
+def _run_period(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society, exits: dict[int, str])-> tuple[date, pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, float], list]:
     previous = date(2023, 4, 29)
     current = date(2024, 4, 29)
     mv, gv, prem = _state(previous, policies)
-    return (current, *process_unit_linked_period(
-        current_date=current,
-        previous_date=previous,
-        portfolio_return=0.05,
-        time=1.0,
-        mv_df=mv,
-        gv_df=gv,
-        premium_df=prem,
-        policies=policies,
-        fund=fund,
-        society=society,
-        random_seed=42,
-        proj_period=1,
-        rng=_FixedDraws(draws),
-    ))
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr("osem.MainLoop.exit_draws", _draws_for(exits))
+        return (current, *process_unit_linked_period(
+            current_date=current,
+            previous_date=previous,
+            portfolio_return=0.05,
+            time=1.0,
+            mv_df=mv,
+            gv_df=gv,
+            premium_df=prem,
+            policies=policies,
+            fund=fund,
+            society=society,
+            random_seed=42,
+            proj_period=1,
+        ))
 
 
 def test_return_credited_is_opening_reserve_times_return(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society)-> None:
-    *_, cfs, _ = _run_period(policies, fund, society, [0.99, 0.99, 0.99, 0.99])
+    *_, cfs, _ = _run_period(policies, fund, society, {})
     assert cfs["return_credited"] == pytest.approx(300000.0 * 0.05)
 
 
 def test_exits_record_each_death_and_lapse(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society)-> None:
-    # Mortality draws for policies 1 and 2, then a lapse draw for the survivor, policy 2
-    _, _, _, _, cfs, exits = _run_period(policies, fund, society, [0.0, 0.99, 0.0])
+    _, _, _, _, cfs, exits = _run_period(policies, fund, society, {1: "Death", 2: "Lapse"})
     assert [(e.policy_id, e.exit_type) for e in exits] == [(1, "Death"), (2, "Lapse")]
     assert exits[0].amount_paid == pytest.approx(cfs["death"])
     assert exits[1].amount_paid == pytest.approx(cfs["surrender"])
 
 
 def test_no_exits_when_all_survive(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society)-> None:
-    *_, exits = _run_period(policies, fund, society, [0.99, 0.99, 0.99, 0.99])
+    *_, exits = _run_period(policies, fund, society, {})
     assert exits == []
 
 
 def test_reserve_movement_adds_up(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society)-> None:
-    current, mv, _, _, cfs, _ = _run_period(policies, fund, society, [0.0, 0.99, 0.99])
+    current, mv, _, _, cfs, _ = _run_period(policies, fund, society, {1: "Death"})
     net_premium = cfs["gross_premium"] - cfs["entry_fee"]
     closing = 300000.0 + cfs["return_credited"] + net_premium - cfs["admin_fee"] - cfs["death"] - cfs["surrender"]
     assert closing == pytest.approx(float(mv[current].sum()))
 
 
 def test_record_policy_history_keeps_exited_policy(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society)-> None:
-    current, mv, _, _, _, exits = _run_period(policies, fund, society, [0.0, 0.99, 0.99])
+    current, mv, _, _, _, exits = _run_period(policies, fund, society, {1: "Death"})
     rows = record_policy_history(current, mv, exits, policies)
     by_policy = {row["Policy_ID"]: row for row in rows}
 
@@ -418,8 +449,6 @@ def test_record_policy_history_keeps_exited_policy(policies: dict[int, UnitLinke
     assert by_policy[2]["Is_Guaranteed"] is True
 
 
-# The draws at which policy 1 survives the period and policy 2, the guaranteed one, leaves
-EXIT_DRAWS = {"Death": [0.99, 0.0, 0.99], "Lapse": [0.99, 0.99, 0.99, 0.0]}
 # Policy 2 a period later: 5% return and the premium of 2,000 with 2% growth after the entry fee of 2%,
 # in MV also less the admin fee of 0.5%
 CLOSING_MV = (200000.0 * 1.05 + 2000.0 * 1.02 * 0.98) * 0.995
@@ -434,7 +463,7 @@ def test_insurer_tops_up_to_the_guaranteed_value(
     policies[2] = replace(policies[2], gv=250000.0)
     closing_gv = 250000.0 * 1.01 + 2000.0 * 1.02 * 0.98
 
-    _, _, _, _, cfs, exits = _run_period(policies, fund, society, EXIT_DRAWS[exit_type])
+    _, _, _, _, cfs, exits = _run_period(policies, fund, society, {2: exit_type})
 
     assert [(e.policy_id, e.exit_type) for e in exits] == [(2, exit_type)]
     assert exits[0].amount_paid == pytest.approx(closing_gv)
@@ -456,7 +485,7 @@ def test_no_top_up(
     elif reason == "not guaranteed":
         policies[2] = replace(policies[2], is_guaranteed=False, gv=0.0)
 
-    *_, cfs, exits = _run_period(policies, fund, society, EXIT_DRAWS[exit_type])
+    *_, cfs, exits = _run_period(policies, fund, society, {2: exit_type})
 
     assert exits[0].guarantee_paid == 0.0
     assert exits[0].amount_paid == pytest.approx(CLOSING_MV)
@@ -471,12 +500,13 @@ def test_no_top_up_when_the_guarantee_equals_the_value() -> None:
 
 
 def test_guarantee_over_two_years_matches_a_hand_calculation(
-    policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society
+    policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Policy 2 starts with MV 200,000 and GV 150,000. The market falls by 40% and then stays flat
     mv, gv, premium = _state(date(2023, 4, 29), {2: policies[2]})
     dates = [date(2023, 4, 29), date(2024, 4, 29), date(2025, 4, 29)]
-    for period, (portfolio_return, draws) in enumerate([(-0.4, [0.99, 0.99]), (0.0, [0.99, 0.0])]):
+    for period, (portfolio_return, exits_wanted) in enumerate([(-0.4, {}), (0.0, {2: "Lapse"})]):
+        monkeypatch.setattr("osem.MainLoop.exit_draws", _draws_for(exits_wanted))
         mv, gv, premium, cfs, exits = process_unit_linked_period(
             current_date=dates[period + 1],
             previous_date=dates[period],
@@ -490,7 +520,6 @@ def test_guarantee_over_two_years_matches_a_hand_calculation(
             society=society,
             random_seed=42,
             proj_period=period,
-            rng=_FixedDraws(draws),
         )
     # Net premiums: 1999.2 and 2039.184
     # MV: (120000 + 1999.2) x 0.995 = 121389.204, then (121389.204 + 2039.184) x 0.995 = 122811.24606

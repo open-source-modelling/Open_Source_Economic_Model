@@ -4,7 +4,7 @@ import pandas as pd
 import datetime
 import math
 import datetime as dt
-import random
+import hashlib
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, cast
@@ -1527,27 +1527,39 @@ def add_new_policies(
     return policy_tables, {**policies, **added}
 
 
-def new_business_rng(random_seed: int, proj_period: int) -> random.Random:
+def exit_draws(random_seed: int, proj_period: int, exit_type: str) -> Callable[[int], float]:
     """
-    Create the random number sequence for the deaths and lapses of the policies sold during the
-    run. It is separate from the sequence of the opening policies, so that selling new policies
-    does not change which of the opening ones die or lapse.
+    Create the random draws that decide which policies die, or which lapse, in one period. The draw
+    of a policy follows only from the seed, the period, the type of exit and its own id. So another
+    policy that leaves, or a new one that is sold, never changes it, and two runs with different
+    lapse or mortality rates differ only by those rates.
 
     Parameters
     ----------
     random_seed : int
         Base seed for reproducible draws, from Parameters.csv.
     proj_period : int
-        Projection period index, which gives every period its own sequence.
+        Projection period index, which gives every period its own draws.
+    exit_type : str
+        What the draws decide: "Death" or "Lapse".
 
     Returns
     -------
-    random.Random
-        The seeded random number generator of the period.
+    Callable[[int], float]
+        A function that gives the draw of a policy id: a number from 0 up to, but not including, 1.
     """
-    # A text seed, as adding a number to random_seed could give the opening policies' sequence of
-    # another period. Python turns the same text into the same sequence on every computer.
-    return random.Random(f"new business {random_seed} {proj_period}")
+    # A hash gives the same number on every computer, and is much faster than a new random.Random
+    # for every policy
+    period_hash = hashlib.blake2b(f"{random_seed} {proj_period} {exit_type} ".encode(), digest_size=8)
+
+    def draw(policy_id: int) -> float:
+        policy_hash = period_hash.copy()
+        policy_hash.update(str(policy_id).encode())
+        # The first 53 of the 64 bits, which is what a float can hold. With all of them, the largest
+        # numbers would be rounded up to 1
+        return (int.from_bytes(policy_hash.digest(), "big") >> 11) / 2 ** 53
+
+    return draw
 
 
 def capitalize_policies(mv_df: pd.DataFrame, current_date: dt.date, portfolio_return: float) -> pd.DataFrame:
@@ -1694,7 +1706,7 @@ def apply_mortality(
     society: Society,
     current_date: dt.date,
     time: float,
-    rng: random.Random,
+    draw: Callable[[int], float],
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, float, int]:
     """
     Stochastic mortality sampling: pay out full MV and remove the policy's row from every
@@ -1717,8 +1729,8 @@ def apply_mortality(
         Current modelling date column.
     time: float
         Elapsed year fraction.
-    rng: random.Random
-        Seeded random number generator.
+    draw: Callable[[int], float]
+        The random draw of each policy id, from exit_draws.
 
     Returns
     -------
@@ -1734,7 +1746,7 @@ def apply_mortality(
         group = (policy.age_at(current_date), policy.is_female)
         if group not in q_periods:
             q_periods[group] = 1.0 - ((1.0 - society.mortality_rate(*group)) ** time)
-        if rng.random() < q_periods[group]:
+        if draw(policy_id) < q_periods[group]:
             death_total += float(policy_values.loc[policy_id])
             death_ids.append(policy_id)
     mv_df = mv_df.drop(index=death_ids)
@@ -1750,7 +1762,7 @@ def apply_lapse(
     fund: UnitLinkedFund,
     current_date: dt.date,
     time: float,
-    rng: random.Random,
+    draw: Callable[[int], float],
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, float, int]:
     """
     Stochastic lapse sampling on survivors: pay out full MV and remove the policy's row from
@@ -1771,8 +1783,8 @@ def apply_lapse(
         Current modelling date column.
     time: float
         Elapsed year fraction.
-    rng: random.Random
-        Seeded random number generator.
+    draw: Callable[[int], float]
+        The random draw of each policy id, from exit_draws.
 
     Returns
     -------
@@ -1783,7 +1795,7 @@ def apply_lapse(
     surrender_total = 0.0
     lapse_ids: List[int] = []
     for policy_id in sorted(mv_df.index):
-        if rng.random() < lapse_period:
+        if draw(policy_id) < lapse_period:
             surrender_total += float(mv_df[current_date].loc[policy_id])
             lapse_ids.append(policy_id)
     mv_df = mv_df.drop(index=lapse_ids)
@@ -1903,7 +1915,6 @@ def process_unit_linked_period(
     society: Society,
     random_seed: int,
     proj_period: int,
-    rng: Optional[random.Random] = None
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, Dict[str, float], List[PolicyExit]]:
     """
     Run one unit-linked period: carry forward, capitalize, premiums, guarantees, fees, mortality, lapse.
@@ -1934,10 +1945,6 @@ def process_unit_linked_period(
         Base seed for reproducible draws.
     :type proj_period: int
         Projection period index used with random_seed.
-    :type rng: random.Random, optional
-        Random number generator of the period. main.py passes new_business_rng for the policies sold
-        during the run. If None, a new one is seeded with random_seed + proj_period, which is the
-        sequence of the opening policies.
 
     Returns
     -------
@@ -1949,9 +1956,6 @@ def process_unit_linked_period(
     mv_df[current_date] = mv_df[previous_date]
     gv_df[current_date] = gv_df[previous_date]
     premium_df[current_date] = premium_df[previous_date]
-
-    if rng is None:
-        rng = random.Random(random_seed + proj_period)
 
     reserve_before_return = sum_series(mv_df[current_date])
     mv_df = capitalize_policies(mv_df, current_date, portfolio_return)
@@ -1965,7 +1969,7 @@ def process_unit_linked_period(
 
     mv_before_mortality, gv_before_mortality = mv_df, gv_df
     mv_df, gv_df, premium_df, death, deaths = apply_mortality(
-        mv_df, gv_df, premium_df, policies, society, current_date, time, rng
+        mv_df, gv_df, premium_df, policies, society, current_date, time, exit_draws(random_seed, proj_period, "Death")
     )
     death_exits = find_policy_exits(
         mv_before_mortality, mv_df, gv_before_mortality, current_date, "Death", fund.guarantee_on_death
@@ -1973,7 +1977,7 @@ def process_unit_linked_period(
 
     mv_before_lapse, gv_before_lapse = mv_df, gv_df
     mv_df, gv_df, premium_df, surrender, lapses = apply_lapse(
-        mv_df, gv_df, premium_df, fund, current_date, time, rng
+        mv_df, gv_df, premium_df, fund, current_date, time, exit_draws(random_seed, proj_period, "Lapse")
     )
     lapse_exits = find_policy_exits(
         mv_before_lapse, mv_df, gv_before_lapse, current_date, "Lapse", fund.guarantee_on_lapse
