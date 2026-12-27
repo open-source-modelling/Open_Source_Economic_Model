@@ -239,6 +239,28 @@ chance. Every other seed gives new numbers for all policies, also a seed right n
 
 Every column covers all policies, including those sold during the run.
 
+## Comparing scenarios
+
+With `scenario` `all` in `Parameters.csv`, the model runs once without a scenario and once for each scenario in
+`Scenarios.csv`. `Scenario_Comparison.csv` has one row for each run and date, with the main columns of
+`Results.csv` under the same names and with the same signs. `Scenario_Comparison.html` compares the runs in a table
+and in charts by year. The table has three totals for each run:
+
+| Total | Sum over all years of |
+|-------|-----------------------|
+| Deaths | UL deaths |
+| Lapses | UL lapses |
+| Guarantees paid | −(UL mortality guarantee cash flow + UL lapse guarantee cash flow) |
+
+- **A customer leaves only once.** After a year with many lapses, fewer customers are left who could die or lapse
+  later. So the deaths of the whole run fall, and its lapses rise by less than the extra ones of that year.
+- **The lowest company account does not show the cost of extra lapses in their own year.** The page shows the account
+  after the shortfall, which already counts the guarantees of everyone who could leave. If lapses are covered, extra
+  ones only turn a part of the shortfall into payments, so the account after the shortfall stays the same in that year.
+- **The cost comes later.** The insurer loses the later fees of these customers, and the chance that their policies
+  recover before the guarantee has to be paid. This shows in the guarantees paid and in the company account at the
+  end of the run, which are both in the table.
+
 ## Reconciliation checks
 
 - Reserve bridge: changes reflect capitalization, net premiums, admin fees on every policy in force (charged before deaths and lapses), full MV removals, and the opening MV of new policies

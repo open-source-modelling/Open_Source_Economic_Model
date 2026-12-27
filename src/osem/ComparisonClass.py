@@ -26,6 +26,10 @@ COMPARED_COLUMNS = (
     "UL guarantee shortfall",
     "Company account",
     "Company account after guarantee shortfall",
+    "UL deaths",
+    "UL lapses",
+    "UL mortality guarantee cash flow",
+    "UL lapse guarantee cash flow",
 )
 
 
@@ -150,14 +154,18 @@ def build_comparison_data(
     """
     unit_linked = bool(comparison["UL reserve"].notna().any())
     has_guarantees = bool((comparison["UL guaranteed value"] > 0).any())
-    # Without a shortfall in any run, its column and its chart would only be zeros
+    # What the insurer paid to the customers, which is negative in Results.csv
+    guarantees_paid = -(comparison["UL mortality guarantee cash flow"] + comparison["UL lapse guarantee cash flow"])
+    # Without a shortfall or a payment in any run, its column and its chart would only be zeros
     has_shortfall = bool((comparison["UL guarantee shortfall"] > 0).any())
+    has_payments = bool((guarantees_paid > 0).any())
     # What the insurer has left: its own account next to the unit-linked fund, or all assets
     own_money = "Company account after guarantee shortfall" if unit_linked else "Total assets"
 
     runs: List[Dict[str, Any]] = []
     for name in cast(List[str], comparison["Scenario"].unique().tolist()):
         run = comparison[comparison["Scenario"] == name]
+        paid = guarantees_paid[run.index]
         exhausted = bool(run["Assets exhausted"].iloc[-1])
         runs.append({
             "name": name,
@@ -166,8 +174,15 @@ def build_comparison_data(
             "total": _amounts(run["Total assets"]),
             "company": _amounts(run["Company account after guarantee shortfall"]) if unit_linked else None,
             "shortfall": _amounts(run["UL guarantee shortfall"]) if has_shortfall else None,
+            "guarantees_paid": _amounts(paid) if has_payments else None,
+            "deaths": _amounts(run["UL deaths"]) if unit_linked else None,
+            "lapses": _amounts(run["UL lapses"]) if unit_linked else None,
+            "total_guarantees_paid": round(float(paid.sum()), 2) if has_payments else None,
+            "total_deaths": int(run["UL deaths"].sum()) if unit_linked else None,
+            "total_lapses": int(run["UL lapses"].sum()) if unit_linked else None,
             "lowest": _extreme(run, own_money, largest=False),
             "largest_shortfall": _extreme(run, "UL guarantee shortfall", largest=True) if has_shortfall else None,
+            "closing_company": round(float(run[own_money].iloc[-1]), 2) if unit_linked and not exhausted else None,
             "closing_assets": None if exhausted else round(float(run["Total assets"].iloc[-1]), 2),
             "exhausted_year": int(str(run["Date"].iloc[-1])[:4]) if exhausted else None,
         })

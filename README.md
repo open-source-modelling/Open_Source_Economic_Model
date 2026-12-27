@@ -165,12 +165,14 @@ To compare your scenarios, set `scenario` to `all`. The model then runs once wit
 
 | Output | Contents |
 | --- | --- |
-| `Output/Scenario_Comparison.html` | A table and charts that compare the runs: the assets by year, the guarantee shortfall and the company account, the lowest point, and the year in which the assets run out. It links to the report of each run |
+| `Output/Scenario_Comparison.html` | A table and charts that compare the runs: the assets, the guarantee shortfall, the guarantees paid, the company account, the deaths and the lapses by year, the lowest point, the amounts at the end, and the year in which the assets run out. It links to the report of each run |
 | `Output/Scenario_Comparison.csv` | The numbers behind it, one row for each run and year |
 | `Output/Scenarios/` | All results of each scenario, in a folder with its name |
 | `Output/` | The results of the run without a scenario, as usual |
 
 If the assets run out in one scenario, the others still run. `all` works with `manager_mode` `rule` and `replay`. With `llm`, run one scenario at a time. The next run replaces all of these results in `Output/`, but they stay in the folder of their own run.
+
+To see what extra lapses cost, look at the guarantees paid and at the company account at the end, not only at its lowest point. The lowest point can be the same with and without them, because the shortfall already counts the guarantees of everyone who could leave.
 
 ## Let a language model play the manager
 

@@ -303,6 +303,7 @@
     <a href="#pipeline">Calculation pipeline</a>
     <a href="#dual-accounts">Dual cash accounts</a>
     <a href="#cashflows">Cash conventions</a>
+    <a href="#comparing">Comparing scenarios</a>
     <a href="#sampling">Stochastic sampling</a>
     <a href="#charts">Illustrative charts</a>
     <a href="#modes">Liability modes</a>
@@ -862,6 +863,29 @@
           <tr><td>Company balance less the shortfall</td><td>—</td><td>Company account after guarantee shortfall</td><td>Level</td></tr>
         </tbody>
       </table>
+
+      <h3 id="comparing">Comparing scenarios</h3>
+      <p>
+        With <code>scenario</code> <code>all</code> in <code>Parameters.csv</code>, the model runs once without a scenario and once for each
+        scenario in <code>Scenarios.csv</code>. <code>Scenario_Comparison.csv</code> has one row for each run and date, with the main columns of
+        <code>Results.csv</code> under the same names and with the same signs. <code>Scenario_Comparison.html</code> compares the runs in a table
+        and in charts by year. The table has three totals for each run:
+      </p>
+      <table>
+        <thead>
+          <tr><th>Total</th><th>Sum over all years of</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Deaths</td><td>UL deaths</td></tr>
+          <tr><td>Lapses</td><td>UL lapses</td></tr>
+          <tr><td>Guarantees paid</td><td>−(UL mortality guarantee cash flow + UL lapse guarantee cash flow)</td></tr>
+        </tbody>
+      </table>
+      <ul>
+        <li><strong>A customer leaves only once.</strong> After a year with many lapses, fewer customers are left who could die or lapse later. So the deaths of the whole run fall, and its lapses rise by less than the extra ones of that year.</li>
+        <li><strong>The lowest company account does not show the cost of extra lapses in their own year.</strong> The page shows the account after the shortfall, which already counts the guarantees of everyone who could leave. If lapses are covered, extra ones only turn a part of the shortfall into payments, so the account after the shortfall stays the same in that year.</li>
+        <li><strong>The cost comes later.</strong> The insurer loses the later fees of these customers, and the chance that their policies recover before the guarantee has to be paid. This shows in the guarantees paid and in the company account at the end of the run, which are both in the table.</li>
+      </ul>
     </section>
 
     <!-- 9. Charts -->

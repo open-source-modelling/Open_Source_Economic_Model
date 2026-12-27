@@ -1772,6 +1772,34 @@ def test_main_runs_every_scenario_as_if_it_were_the_only_one(
     assert links == ["Report.html", "Scenarios/Equity%20crash/Report.html", "Scenarios/slump/Report.html"]
 
 
+def test_main_compares_the_deaths_lapses_and_guarantees_paid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "unit_linked")
+    # Every policy is promised more than it is worth, so the insurer pays for everybody who dies or leaves
+    file = tmp_path / FIXTURE_INPUT / "Unit_Linked_Policies.csv"
+    policies = pd.read_csv(file, encoding="utf-8-sig")
+    policies["Is_Guaranteed"] = 1
+    policies["GV"] = policies["MV"] * 10
+    policies.to_csv(file, index=False)
+    # With the 3% of the fund file, everybody leaves in 2025
+    _set_scenario(tmp_path, "all", "all leave,29/04/2025,,,,,0.97,\n")
+
+    osem.main.main()
+
+    data = _report_data((tmp_path / "Output" / "Scenario_Comparison.html").read_text(encoding="utf-8"))
+    normal, all_leave = data["runs"]
+    for run, folder in ((normal, "Output"), (all_leave, "Output/Scenarios/all leave")):
+        history = pd.read_csv(tmp_path / folder / "UL_Policy_History.csv", keep_default_na=False)
+        exits = history["Exit_Type"].tolist()
+        assert (run["total_deaths"], run["total_lapses"]) == (exits.count("Death"), exits.count("Lapse"))
+        assert run["total_guarantees_paid"] == pytest.approx(history["Guarantee_Paid"].sum(), abs=0.01)
+        results = pd.read_csv(tmp_path / folder / "Results.csv", index_col=0)
+        account = results["Company account"] - results["UL guarantee shortfall"]
+        assert run["closing_company"] == pytest.approx(account.iloc[-1], abs=0.01)
+    assert normal["total_deaths"] > 0 and normal["total_lapses"] > 0
+    assert (all_leave["deaths"], all_leave["lapses"]) == ([None] + [0.0] * 10, [None, 0.0, 5.0] + [0.0] * 8)
+    assert [year for year, paid in zip(data["years"], all_leave["guarantees_paid"]) if paid] == [2025]
+
+
 def test_main_goes_on_when_the_assets_of_a_scenario_run_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _set_up_run(tmp_path, monkeypatch, "cashflow")
     # Less than the 816,000 of assets, but more than what is left of them after the crash

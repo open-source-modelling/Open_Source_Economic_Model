@@ -17,7 +17,7 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-main { max-width: 900px; margin: 0 auto; padding: 24px 16px 48px; }
+main { max-width: 1000px; margin: 0 auto; padding: 24px 16px 48px; }
 h1 { font-size: 24px; font-weight: 500; margin: 0; }
 h2 { font-size: 17px; font-weight: 500; margin: 28px 0 2px; }
 p { margin: 0; }
@@ -70,6 +70,7 @@ const COLORS = darkQuery.matches
 const MINUS = '−';
 const UNIT_LINKED = D.mode === 'unit_linked';
 const SHORTFALL = D.runs[0].shortfall !== null;
+const PAID = D.runs[0].guarantees_paid !== null;
 // The normal run and as many scenarios as there are colours
 const DRAWN = D.runs.slice(0, COLORS.runs.length + 1);
 // The names next to the lines only fit for a few of them
@@ -96,21 +97,32 @@ if (D.run) {
   el('run').hidden = false;
   el('run').textContent = D.run;
 }
-el('runs-note').textContent = UNIT_LINKED
-  ? 'The company account is what the insurer has earned in fees and not spent on guarantees' + (SHORTFALL ? ', less the shortfall: how far the guarantees are above the values of the policies. The lowest and largest amounts are' : '. The lowest amounts are') + ' those after the start of the run.' +
-    (D.has_guarantees && !SHORTFALL ? ' No guarantee is above the value of its policy at the end of any year.' : '')
-  : 'The lowest assets are those after the start of the run.';
+const notes = [];
+if (UNIT_LINKED) {
+  notes.push((PAID ? 'Deaths, lapses and guarantees paid' : 'Deaths and lapses') + ' are totals of the whole run.');
+  notes.push('The company account is what the insurer has earned in fees and not spent on guarantees' + (SHORTFALL ? ', less the shortfall: how far the guarantees are above the values of the policies.' : '.'));
+  notes.push('The lowest ' + (SHORTFALL ? 'and largest ' : '') + 'amounts are those after the start of the run.');
+  if (D.has_guarantees && !SHORTFALL) notes.push('No guarantee is above the value of its policy at the end of any year.');
+  if (D.has_guarantees && !PAID) notes.push('No guarantee is paid in any run.');
+} else {
+  notes.push('The lowest assets are those after the start of the run.');
+}
+el('runs-note').textContent = notes.join(' ');
 
+const cell = amount => '<td class="num">' + fmt(amount) + '</td>';
 const withYear = amount => '<td class="num">' + fmt(amount.value) + (amount.value === 0 ? '' : '<span class="year">' + amount.year + '</span>') + '</td>';
 const head = ['Scenario', 'What happens'];
+if (UNIT_LINKED) head.push('Deaths', 'Lapses');
+if (PAID) head.push('Guarantees paid');
 if (SHORTFALL) head.push('Largest guarantee shortfall');
-head.push(UNIT_LINKED ? 'Lowest company account' : 'Lowest assets', 'Assets at the end');
+head.push(...(UNIT_LINKED ? ['Lowest company account', 'Company account at the end'] : ['Lowest assets']), 'Assets at the end');
 el('runs').innerHTML = table(head, D.runs.map(run => {
   const name = escapeHtml(title(run));
   return '<tr><td>' + (run.report ? '<a href="' + escapeHtml(run.report) + '">' + name + '</a>' : name) + '</td>' +
     '<td>' + escapeHtml(run.description || 'Every year is a normal one') + '</td>' +
-    (SHORTFALL ? withYear(run.largest_shortfall) : '') + withYear(run.lowest) +
-    (run.exhausted_year ? '<td class="out">Run out in ' + run.exhausted_year + '</td>' : '<td class="num">' + fmt(run.closing_assets) + '</td>') + '</tr>';
+    (UNIT_LINKED ? cell(run.total_deaths) + cell(run.total_lapses) : '') + (PAID ? cell(run.total_guarantees_paid) : '') +
+    (SHORTFALL ? withYear(run.largest_shortfall) : '') + withYear(run.lowest) + (UNIT_LINKED ? cell(run.closing_company) : '') +
+    (run.exhausted_year ? '<td class="out">Run out in ' + run.exhausted_year + '</td>' : cell(run.closing_assets)) + '</tr>';
 }));
 
 // Writes the name of each run at the end of its line, moved apart where the lines end close together
@@ -136,7 +148,8 @@ const lineNames = {
   }
 };
 
-function addChart(key, heading, note) {
+// A yearly chart counts what happened in each year. It has no value at the start of the run
+function addChart(key, heading, note, yearly = false) {
   const id = 'chart-' + key;
   const hidden = D.runs.length - DRAWN.length;
   const crosses = DRAWN.some(run => run.exhausted_year) ? ' A cross marks the year in which the assets ran out.' : '';
@@ -159,7 +172,8 @@ function addChart(key, heading, note) {
       // The normal run is drawn on top, as the scenarios follow it until their first bad year
       order: i ? 1 : 0,
       pointStyle: c => ranOut(run, c) ? 'crossRot' : 'circle', pointBorderWidth: c => ranOut(run, c) ? 2.5 : 1,
-      pointRadius: c => ranOut(run, c) ? 6 : 0,
+      // A single year makes no line, so it is drawn as a dot
+      pointRadius: c => ranOut(run, c) ? 6 : yearly && D.years.length === 2 ? 3 : 0,
       pointHoverRadius: 5
     })) },
     options: {
@@ -169,7 +183,7 @@ function addChart(key, heading, note) {
       plugins: { legend: { display: false }, tooltip: { usePointStyle: false, callbacks: { label: c => c.dataset.label + ': ' + fmt(c.parsed.y) } } },
       scales: {
         x: { grid: { display: false }, ticks: { color: COLORS.tick, maxTicksLimit: 9, maxRotation: 0, font: { size: 12 } } },
-        y: { grid: { color: c => c.tick.value === 0 ? COLORS.zero : COLORS.grid }, border: { display: false }, ticks: { color: COLORS.tick, callback: short, maxTicksLimit: 6, font: { size: 12 } } }
+        y: { beginAtZero: yearly, grid: { color: c => c.tick.value === 0 ? COLORS.zero : COLORS.grid }, border: { display: false }, ticks: { color: COLORS.tick, callback: short, precision: 0, maxTicksLimit: 6, font: { size: 12 } } }
       }
     }
   });
@@ -177,7 +191,14 @@ function addChart(key, heading, note) {
 
 addChart('total', 'Total assets', 'Investments and cash at the end of each year' + (UNIT_LINKED ? ', most of which belong to the customers.' : '.'));
 if (SHORTFALL) addChart('shortfall', 'Guarantee shortfall', 'How far the guarantees are above the values of the policies at the end of each year, counting only the policies where they are.');
-if (UNIT_LINKED) addChart('company', SHORTFALL ? 'Company account after the guarantee shortfall' : 'Company account', 'What the insurer has left at the end of each year.');
+if (PAID) addChart('guarantees_paid', 'Guarantees paid', 'What the insurer added in each year for the customers who died or lapsed, because their guarantee was above the value of their policy.', true);
+if (UNIT_LINKED) {
+  addChart('company', SHORTFALL ? 'Company account after the guarantee shortfall' : 'Company account', 'What the insurer has left at the end of each year.');
+  // Every policy has its own luck, so a scenario without other deaths and lapses has those of the normal run
+  const sameLine = ' Runs with the same numbers share one line.';
+  addChart('deaths', 'Deaths', 'Customers who died in each year. Those who left earlier can no longer die, so a scenario with more lapses has fewer deaths later.' + sameLine, true);
+  addChart('lapses', 'Lapses', 'Customers who left in each year.' + sameLine, true);
+}
 </script>
 </body>
 </html>
