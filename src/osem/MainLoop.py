@@ -1694,11 +1694,14 @@ def apply_lapse(
 def find_policy_exits(
     mv_before: pd.DataFrame,
     mv_after: pd.DataFrame,
+    gv_before: pd.DataFrame,
     current_date: dt.date,
     exit_type: str,
+    guarantee_covered: bool,
 ) -> List[PolicyExit]:
     """
-    Identify the policies removed by a mortality or lapse step and what each one was paid.
+    Identify the policies removed by a mortality or lapse step and what each one was paid: its MV
+    from the fund and, if the guarantee covers this type of exit, what GV is above MV from the insurer.
 
     Parameters
     ----------
@@ -1706,10 +1709,14 @@ def find_policy_exits(
         Market-value state matrix before the step.
     mv_after: pd.DataFrame
         Market-value state matrix after the step.
+    gv_before: pd.DataFrame
+        Guaranteed-value state matrix before the step, with the same policies as mv_before.
     current_date: date
         Current modelling date column.
     exit_type: str
         How the policies left: "Death" or "Lapse".
+    guarantee_covered: bool
+        Whether the insurer pays the guarantee on this type of exit.
 
     Returns
     -------
@@ -1720,7 +1727,12 @@ def find_policy_exits(
     policy_id: int
     for policy_id in sorted(mv_before.index):
         if policy_id not in mv_after.index:
-            exits.append(PolicyExit(policy_id, exit_type, float(mv_before[current_date].loc[policy_id])))
+            market_value = float(mv_before[current_date].loc[policy_id])
+            guarantee_paid = 0.0
+            if guarantee_covered:
+                # GV is 0 for a policy without a guarantee
+                guarantee_paid = max(float(gv_before[current_date].loc[policy_id]) - market_value, 0.0)
+            exits.append(PolicyExit(policy_id, exit_type, market_value + guarantee_paid, guarantee_paid))
     return exits
 
 
@@ -1748,7 +1760,8 @@ def record_policy_history(
     Returns
     -------
     List[Dict[str, object]]
-        Rows with Date, Policy_ID, Is_Guaranteed, Closing_MV, Exit_Type and Amount_Paid.
+        Rows with Date, Policy_ID, Is_Guaranteed, Closing_MV, Exit_Type, Amount_Paid and
+        Guarantee_Paid, the part of Amount_Paid that the insurer paid.
     """
     rows: List[Dict[str, object]] = []
     policy_id: int
@@ -1761,6 +1774,7 @@ def record_policy_history(
             "Closing_MV": float(policy_values[policy_id]),
             "Exit_Type": "",
             "Amount_Paid": 0.0,
+            "Guarantee_Paid": 0.0,
         })
     for policy_exit in exits:
         rows.append({
@@ -1770,6 +1784,7 @@ def record_policy_history(
             "Closing_MV": 0.0,
             "Exit_Type": policy_exit.exit_type,
             "Amount_Paid": policy_exit.amount_paid,
+            "Guarantee_Paid": policy_exit.guarantee_paid,
         })
     return rows
 
@@ -1827,7 +1842,8 @@ def process_unit_linked_period(
     -------
     :rtype: tuple
         Updated mv_df, gv_df, premium_df, a cashflow dict with absolute amounts, and the list of
-        policies that left during the period.
+        policies that left during the period. In the dict, death and surrender are what the fund paid,
+        and death_guarantee and lapse_guarantee what the insurer has to add to it.
     """
     mv_df[current_date] = mv_df[previous_date]
     gv_df[current_date] = gv_df[previous_date]
@@ -1846,17 +1862,21 @@ def process_unit_linked_period(
     gv_df = grow_guarantees(gv_df, premium_df, policies, fund, current_date, time)
     mv_df, admin_fee = apply_admin_fees(mv_df, fund, current_date, time)
 
-    mv_before_mortality = mv_df
+    mv_before_mortality, gv_before_mortality = mv_df, gv_df
     mv_df, gv_df, premium_df, death, deaths = apply_mortality(
         mv_df, gv_df, premium_df, policies, society, current_date, time, rng
     )
-    exits = find_policy_exits(mv_before_mortality, mv_df, current_date, "Death")
+    death_exits = find_policy_exits(
+        mv_before_mortality, mv_df, gv_before_mortality, current_date, "Death", fund.guarantee_on_death
+    )
 
-    mv_before_lapse = mv_df
+    mv_before_lapse, gv_before_lapse = mv_df, gv_df
     mv_df, gv_df, premium_df, surrender, lapses = apply_lapse(
         mv_df, gv_df, premium_df, fund, current_date, time, rng
     )
-    exits += find_policy_exits(mv_before_lapse, mv_df, current_date, "Lapse")
+    lapse_exits = find_policy_exits(
+        mv_before_lapse, mv_df, gv_before_lapse, current_date, "Lapse", fund.guarantee_on_lapse
+    )
 
     in_force = int(mv_df.shape[0])
     cashflows: Dict[str, float] = {
@@ -1866,8 +1886,10 @@ def process_unit_linked_period(
         "admin_fee": float(admin_fee),
         "death": float(death),
         "surrender": float(surrender),
+        "death_guarantee": sum((policy_exit.guarantee_paid for policy_exit in death_exits), 0.0),
+        "lapse_guarantee": sum((policy_exit.guarantee_paid for policy_exit in lapse_exits), 0.0),
         "deaths": float(deaths),
         "lapses": float(lapses),
         "in_force": float(in_force),
     }
-    return mv_df, gv_df, premium_df, cashflows, exits
+    return mv_df, gv_df, premium_df, cashflows, death_exits + lapse_exits

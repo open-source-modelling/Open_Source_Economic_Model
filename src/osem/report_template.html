@@ -158,10 +158,16 @@ th:first-child, td:first-child { text-align: left; }
 <div id="reserve-flows"></div>
 <div class="foot num" id="reserve-foot"></div>
 </div>
-<p class="note" style="margin-top:8px">Entry and admin fees leave the fund for the company account, which is not invested. Assets and surplus do not include them.</p>
+<p class="note" style="margin-top:8px">Entry and admin fees leave the fund for the company account, which is not invested. Assets and surplus do not include them.<span id="guarantee-note" hidden> The company account also pays the guarantees, shown in the table below.</span></p>
+
+<div id="guarantees" hidden>
+<h2>Guarantees</h2>
+<p class="note">The guaranteed value is what the policies in force are promised. The shortfall is how far the guarantees are above the policies' values, counting only the policies where they are. When such a customer dies or lapses and the event is covered, the insurer pays the difference from the company account. The last column is what that account would hold if the insurer also set the shortfall aside.</p>
+<div class="table-wrap"><table id="guarantee-table"></table></div>
+</div>
 
 <h2>Each policy's value</h2>
-<p class="note">Stronger colour means a higher value, and a solid line marks the year a policy ended. Deaths and lapses are one random draw, so another seed gives different years. G marks a guaranteed policy; this version pays out at market value.</p>
+<p class="note">Stronger colour means a higher value, and a solid line marks the year a policy ended. Deaths and lapses are one random draw, so another seed gives different years. G marks a guaranteed policy. What it was paid includes any amount the insurer added for the guarantee.</p>
 <p class="note" id="lanes-note" hidden></p>
 <div id="lanes"></div>
 </section>
@@ -323,7 +329,8 @@ function render() {
     const inForce = D.policies_in_force[selected];
     el('reserve-bridge').textContent = fmt(D.obligation[selected - 1]) + ' → ' + fmt(D.obligation[selected]) + ' · ' + inForce + (inForce === 1 ? ' policy' : ' policies') + ' in force';
     el('reserve-flows').innerHTML = flowRows(RESERVE_KEYS.map(k => ({ label: RESERVE_LABELS[k], value: D.reserve_movements[k][selected] })));
-    el('reserve-foot').textContent = 'Assets ' + fmt(D.total[selected]) + ' · reserve ' + fmt(D.obligation[selected]) + ' · surplus ' + fmt(D.total[selected] - D.obligation[selected]) + ' · company account ' + fmt(D.company_account[selected]);
+    el('reserve-foot').textContent = 'Assets ' + fmt(D.total[selected]) + ' · reserve ' + fmt(D.obligation[selected]) + ' · surplus ' + fmt(D.total[selected] - D.obligation[selected]) + ' · company account ' + fmt(D.company_account[selected])
+      + (D.has_guarantees ? ' · after the guarantee shortfall ' + fmt(D.company_after_shortfall[selected]) : '');
     el('lanes').innerHTML = policyLanes();
   }
 }
@@ -378,6 +385,14 @@ function decisionTable() {
   return '<thead><tr>' + head.map(h => '<th scope="col">' + h + '</th>').join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody>';
 }
 
+function guaranteeTable() {
+  const head = ['Year', 'Guaranteed value', 'Shortfall', 'Paid on death', 'Paid on lapse', 'Company account', 'After the shortfall'];
+  const series = [D.guaranteed_value, D.guarantee_shortfall, D.death_guarantees, D.lapse_guarantees, D.company_account, D.company_after_shortfall];
+  // Nothing is paid at the start of the run, so those two cells are empty there
+  const rows = D.years.map((year, i) => '<tr><td>' + year + '</td>' + series.map(s => '<td class="num">' + (s[i] === null ? '' : fmt(s[i])) + '</td>').join('') + '</tr>');
+  return '<thead><tr>' + head.map(h => '<th scope="col">' + h + '</th>').join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody>';
+}
+
 function yearTable() {
   const head = ['Year', 'Government bonds', 'Equities', 'Corporate bonds', 'Indices', 'Cash', 'Total', UNIT_LINKED ? 'Reserve' : 'Remaining payments'];
   const rows = D.years.map((year, i) => '<tr><td>' + year + '</td>' + [D.government_bond[i], D.equity[i], D.corporate_bond[i], D.index[i], D.cash[i], D.total[i], D.obligation[i]].map(v => '<td class="num">' + fmt(v) + '</td>').join('') + '</tr>');
@@ -392,6 +407,12 @@ el('paid').textContent = fmt(D.paid_out);
 el('return').textContent = D.annualised_return === null ? 'n/a' : (D.annualised_return * 100).toFixed(1) + '%';
 el('obligation-label').textContent = obligationLabel;
 ['government_bond', 'equity', 'corporate_bond', 'index', 'cash'].forEach(k => { el('s-' + k).style.background = COLORS[k]; });
+
+if (D.has_guarantees) {
+  el('guarantee-note').hidden = false;
+  el('guarantees').hidden = false;
+  el('guarantee-table').innerHTML = guaranteeTable();
+}
 
 const failed = D.checks.filter(c => !c.passed);
 if (failed.length) {

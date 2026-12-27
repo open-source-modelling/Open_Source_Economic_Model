@@ -34,10 +34,11 @@ The mode is set by the `liability_mode` row of `Parameters.csv`, which every run
 | Account | Owner | Credits | Debits |
 |---------|-------|---------|--------|
 | `bank_account` | Fund / policyholder pool | Gross premium inflows, initial premiums of new policies | Entry fee, admin fee, full MV on liquidated policies |
-| `company_account` | Insurer | Entry fee (gross − net), admin fee | — (accumulates in MVP) |
+| `company_account` | Insurer | Entry fee (gross − net), admin fee | Guarantees paid on death and lapse |
 
 **Key rule:** Fees never pass through `trade()` — they are insurer revenue, not investable fund liquidity.
-Both fees are paid out of `bank_account` before trading, and `company_account` is not invested, so it earns no return.
+Both fees are paid out of `bank_account` before trading, and `company_account` is not invested, so it earns no return. The guarantees go straight from
+`company_account` to the customer, so they do not change the fund.
 
 ## Per-period calculation order
 
@@ -104,7 +105,7 @@ age ← floor((current_date − birth_date).days / 365.25)
 q_annual ← mortality_table[sex, age]
 q_period ← 1 − (1 − q_annual)^time_frac
 draw u ~ Uniform(0, 1)
-if u < q_period: bank_account −= MV; remove policy
+if u < q_period: bank_account −= MV; pay the guarantee; remove policy
 else: keep policy unchanged
 ```
 
@@ -112,8 +113,13 @@ else: keep policy unchanged
 ```
 lapse_period ← 1 − (1 − lapse_rate)^time_frac
 draw u ~ Uniform(0, 1)
-if u < lapse_period: bank_account −= MV; remove policy
+if u < lapse_period: bank_account −= MV; pay the guarantee; remove policy
 else: keep policy unchanged
+```
+
+**Paying the guarantee (steps 4 and 5):**
+```
+if the event is covered: company_account −= max(GV − MV, 0)
 ```
 
 **New policies (step 6):** for each row of `Unit_Linked_New_Business.csv`:
@@ -124,7 +130,7 @@ entry_fee_cash ← initial_premium − MV
 bank_account += initial_premium
 bank_account −= entry_fee_cash
 company_account += entry_fee_cash
-add a policy with this MV and Premium
+add a policy with this MV and Premium, and GV = MV if Is_Guaranteed = 1
 ```
 
 **Reserve:** `sum(MV)` across all active policies, including those sold in the period.
@@ -138,6 +144,7 @@ policy. The same set is sold each time. A file with only the header row sells no
 |--------|---------|
 | `Age` | Age of the customer in whole years on joining |
 | `Is_Female` | 0 or 1, selects the mortality table |
+| `Is_Guaranteed` | 0 or 1, whether the policy has a guarantee. Its `GV` then opens at `MV` |
 | `Premium` | Yearly premium. The first one is paid a year after joining, with a year of premium growth |
 | `MV` | Market value the policy opens with. The customer pays for it with the initial premium |
 
@@ -145,8 +152,8 @@ policy. The same set is sold each time. A file with only the header row sells no
   or lapse of a new policy come in the next period. No policies are sold at the modelling date.
 - **Their money is invested on the same date**, by `trade()`, except on the last date, when a surplus stays in cash.
 - **The surplus of the fund does not change when they join.** Assets and reserve both rise by the opening `MV`.
-- **From then on they are ordinary policies**, with the same premium growth, fees and lapse rate, and no
-  guarantee. Their ids follow the highest id of the policy file.
+- **From then on they are ordinary policies**, with the same premium growth, fees and lapse rate, and the
+  same [guarantee](#guarantees) if they have one. Their ids follow the highest id of the policy file.
 - **Birth date:** `Age` years and 6 months before joining, so that the age formula above gives `Age` on joining.
 - **Random draws:** the policies sold during the run have their own random sequence, derived from
   `random_seed`. So selling new policies does not change which of the opening policies die or lapse.
@@ -154,23 +161,38 @@ policy. The same set is sold each time. A file with only the header row sells no
 ## Guarantees
 
 A policy with `Is_Guaranteed` = 1 in `Unit_Linked_Policies.csv` starts with the guaranteed value in its
-`GV` column. Every other policy must have a `GV` of 0, or the run stops.
+`GV` column. Every other policy must have a `GV` of 0, or the run stops. A policy sold during the run with
+`Is_Guaranteed` = 1 in `Unit_Linked_New_Business.csv` starts with a `GV` equal to its `MV`, which is the initial
+premium after the entry fee.
 
 - **`Guaranteed_Rate`** in `Unit_Linked_Fund.csv` is the fixed yearly growth of every guaranteed value,
   from 0 to 1. With 0.02 the promise grows by 2% a year. With 0 it is the opening `GV` plus the net premiums.
 - **It does not depend on the market.** The portfolio return and the admin fee change `MV` but not `GV`, so
   `GV` can be above `MV` after a fall in the market or years of low returns.
-- **It is not paid yet.** On death and lapse the customer still receives `MV`. The results show the
-  guarantees in two columns, and no other column depends on them.
+- **`Guarantee_On_Death`** and **`Guarantee_On_Lapse`** in the same file say which events are covered, 1 for
+  yes and 0 for no. If the event is not covered, the customer receives `MV`.
+- **The insurer pays the difference.** The fund pays `MV` to every customer who dies or lapses. If `GV` is
+  higher, the company account adds `GV − MV`. For example, for a policy worth 90,000 with a guarantee of
+  100,000, the fund pays 90,000 and the insurer 10,000.
+- **The fund does not change.** The investments, `UL reserve` and the customers who die or lapse are the same
+  with and without guarantees.
+- **The company account can go below zero.** It starts at 0 and earns no return, so this means that the
+  guarantees have cost more than all the fees so far. The run logs a warning and goes on.
 
 ```
-UL guaranteed value    = sum(GV)
-UL guarantee shortfall = sum(max(GV − MV, 0))
+UL guaranteed value                       = sum(GV)
+UL guarantee shortfall                    = sum(max(GV − MV, 0))
+Company account after guarantee shortfall = Company account − UL guarantee shortfall
 ```
 
-Both cover all policies in force at the date, after the deaths and lapses of the period. The shortfall is
+The first two cover all policies in force at the date, after the deaths and lapses of the period. The shortfall is
 what the guarantees would cost if every customer claimed on that date. A policy worth more than its
-guarantee counts as 0 and does not make up for another one.
+guarantee counts as 0 and does not make up for another one. The switches do not change it.
+
+The third is what the insurer would have left if it set the shortfall aside each year. Only a payment moves
+money, so no other column depends on it. Policies still in force at the end of the run are not paid out, so
+any guarantee on them shows only in the shortfall. The shortfall leaves out what the guarantees may cost in
+later years.
 
 ## Random seed
 
@@ -195,12 +217,15 @@ so seeds that are close to each other do not share numbers there.
 | Admin fee | `bank_account` → `company_account` | UL admin fee cash flow | Positive |
 | Death liquidation | `bank_account` debit | UL mortality cash flow | Negative |
 | Surrender liquidation | `bank_account` debit | UL lapse cash flow | Negative |
+| Guarantee paid on death | `company_account` debit | UL mortality guarantee cash flow | 0 or negative |
+| Guarantee paid on lapse | `company_account` debit | UL lapse guarantee cash flow | 0 or negative |
 | Reserve | — | UL reserve | Level |
 | Company balance | — | Company account | Level |
 | Policy counts | — | UL policies in force / UL deaths / UL lapses / UL new policies | Count |
 | Reserve of the policies sold during the run | — | UL new business reserve (part of UL reserve) | Level |
 | Guaranteed value of the policies in force | — | UL guaranteed value | Level |
 | Guarantees above the policies' MV | — | UL guarantee shortfall | Level (0 or more) |
+| Company balance less the shortfall | — | Company account after guarantee shortfall | Level |
 
 Every column covers all policies, including those sold during the run.
 
@@ -209,12 +234,12 @@ Every column covers all policies, including those sold during the run.
 - Reserve bridge: changes reflect capitalization, net premiums, admin fees on every policy in force (charged before deaths and lapses), full MV removals, and the opening MV of new policies
 - t0 reserve = sum of uploaded in-force MV
 - Fund cash bridge: start + asset CFs + gross premiums + initial premiums − entry and admin fees − liquidations + trade ≈ end
-- Company account bridge: closing = opening + entry fees + admin fees
+- Company account bridge: closing = opening + entry fees + admin fees − guarantees paid
 - Policy count: previous in force + new policies − deaths − lapses = in force
 - Reproducibility: same `random_seed` → same outcomes
 
 ## Out of scope (MVP)
 
 Sales that change from year to year, separate lapse rates or fees for new policies, selling costs,
-payment of the guaranteed value, a separate guaranteed rate for each policy, lifecycle fund migration, full DCF `RESERVE()`, morbidity/retirement tables,
+a separate guaranteed rate for each policy, lifecycle fund migration, full DCF `RESERVE()`, morbidity/retirement tables,
 multi-fund asset buckets, company account payouts to shareholders.

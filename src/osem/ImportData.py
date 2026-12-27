@@ -925,8 +925,8 @@ def get_unit_linked_policies(filename: str) -> Iterator[UnitLinkedPolicy]:
 def get_unit_linked_new_business(filename: str) -> List[NewBusinessPolicy]:
     """
     Load the profile of the unit-linked policies that are sold on every projection date. Each row
-    is one policy, in the columns Age (whole years on joining), Is_Female (0 or 1), Premium (the
-    yearly premium) and MV (the market value the policy opens with). The same set of policies is
+    is one policy, in the columns Age (whole years on joining), Is_Female (0 or 1), Is_Guaranteed (0
+    or 1), Premium (the yearly premium) and MV (the market value the policy opens with). The same set of policies is
     sold on every date, so the file has no policy ids and no birth dates.
 
     A file with only the header row switches new business off.
@@ -945,22 +945,23 @@ def get_unit_linked_new_business(filename: str) -> List[NewBusinessPolicy]:
     ------
     ValueError
         If a column is missing, a value is empty or not a number, Age is not a whole number,
-        Is_Female is not 0 or 1, or a value is not allowed (see NewBusinessPolicy). The message
+        Is_Female or Is_Guaranteed is not 0 or 1, or a value is not allowed (see NewBusinessPolicy). The message
         gives the row, counting the first one below the header as row 1
     """
     profile: List[NewBusinessPolicy] = []
     with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
         reader = csv.DictReader(csv_file)
-        check_columns(reader.fieldnames, ["Age", "Is_Female", "Premium", "MV"], filename)
+        check_columns(reader.fieldnames, ["Age", "Is_Female", "Is_Guaranteed", "Premium", "MV"], filename)
         for row_number, row in enumerate(reader, start=1):
             try:
-                is_female = (row["Is_Female"] or "").strip()
-                if is_female not in ("0", "1"):
-                    raise ValueError(f"Is_Female must be 0 or 1, not {row['Is_Female']!r}")
+                for column in ("Is_Female", "Is_Guaranteed"):
+                    if (row[column] or "").strip() not in ("0", "1"):
+                        raise ValueError(f"{column} must be 0 or 1, not {row[column]!r}")
                 profile.append(
                     NewBusinessPolicy(
                         age=int(row["Age"]),
-                        is_female=is_female == "1",
+                        is_female=row["Is_Female"].strip() == "1",
+                        is_guaranteed=row["Is_Guaranteed"].strip() == "1",
                         premium=float(row["Premium"]),
                         mv=float(row["MV"]),
                     )
@@ -995,11 +996,15 @@ def get_unit_linked_fund(filename: str) -> UnitLinkedFund:
         reader = csv.DictReader(csv_file)
         check_columns(
             reader.fieldnames,
-            ["Fund_ID", "Lapse_Rate", "Admin_Fee", "Entry_Fee", "Premium_Growth", "Guaranteed_Rate"],
+            ["Fund_ID", "Lapse_Rate", "Admin_Fee", "Entry_Fee", "Premium_Growth", "Guaranteed_Rate",
+             "Guarantee_On_Death", "Guarantee_On_Lapse"],
             filename,
         )
         for row in reader:
             try:
+                for column in ("Guarantee_On_Death", "Guarantee_On_Lapse"):
+                    if (row[column] or "").strip() not in ("0", "1"):
+                        raise ValueError(f"{column} must be 0 or 1, not {row[column]!r}")
                 return UnitLinkedFund(
                     fund_id=int(row["Fund_ID"]),
                     lapse_rate=float(row["Lapse_Rate"]),
@@ -1007,6 +1012,8 @@ def get_unit_linked_fund(filename: str) -> UnitLinkedFund:
                     entry_fee=float(row["Entry_Fee"]),
                     premium_growth=float(row["Premium_Growth"]),
                     guaranteed_rate=float(row["Guaranteed_Rate"]),
+                    guarantee_on_death=row["Guarantee_On_Death"].strip() == "1",
+                    guarantee_on_lapse=row["Guarantee_On_Lapse"].strip() == "1",
                 )
             except (TypeError, ValueError) as error:  # A row that is cut short gives None, a TypeError
                 raise ValueError(f"{filename}: {error}") from None

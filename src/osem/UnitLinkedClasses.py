@@ -80,6 +80,8 @@ class NewBusinessPolicy:
         Age of the customer in completed years on the joining date, from 0 to 120. Ex. age = 40
     is_female: bool
         Sex for mortality table lookup.
+    is_guaranteed: bool
+        Whether the policy has a guarantee. Its guaranteed value then opens at mv.
     premium: float
         Yearly premium, before premium growth. The first one is paid a year after joining. Ex. premium = 50
     mv: float
@@ -89,6 +91,7 @@ class NewBusinessPolicy:
 
     age: int
     is_female: bool
+    is_guaranteed: bool
     premium: float
     mv: float
 
@@ -116,11 +119,15 @@ class PolicyExit:
     :type exit_type: str
         How the policy left: "Death" or "Lapse".
     :type amount_paid: float
-        Market value paid out when the policy left.
+        Everything the customer received: the market value, which the fund pays, and guarantee_paid.
+    :type guarantee_paid: float
+        The part the insurer paid, because the guaranteed value was above the market value. 0 if it
+        was not, or if the fund does not cover this type of exit.
     """
     policy_id: int
     exit_type: str
     amount_paid: float
+    guarantee_paid: float
 
 
 @dataclass(frozen=True)
@@ -143,6 +150,10 @@ class UnitLinkedFund:
     guaranteed_rate: float
         Annual rate in [0, 1] at which the guaranteed value of every guaranteed policy grows. With 0
         the promise is the opening guaranteed value plus the premiums after the entry fee. Ex. guaranteed_rate = 0.02
+    guarantee_on_death: bool
+        Whether the insurer pays the difference when a customer dies while GV is above MV.
+    guarantee_on_lapse: bool
+        Whether the insurer pays the difference when a customer lapses while GV is above MV.
     """
 
     fund_id: int
@@ -151,6 +162,8 @@ class UnitLinkedFund:
     entry_fee: float
     premium_growth: float
     guaranteed_rate: float
+    guarantee_on_death: bool
+    guarantee_on_lapse: bool
 
     def __post_init__(self) -> None:
         if self.fund_id <= 0:
@@ -172,7 +185,8 @@ def create_new_policies(
 ) -> List[UnitLinkedPolicy]:
     """
     Create the policies that are sold on one date, one for each row of the new business file.
-    They are ordinary policies without a guarantee.
+    The guarantee of a policy that has one opens at its market value, so it promises at least the
+    initial premium after the entry fee.
 
     Parameters
     ----------
@@ -196,10 +210,10 @@ def create_new_policies(
             # 365.25 days, so on the birthday itself the age often comes out a year too low
             birth_date=joining_date - relativedelta(years=row.age, months=6),
             is_female=row.is_female,
-            is_guaranteed=False,
+            is_guaranteed=row.is_guaranteed,
             premium=row.premium,
             mv=row.mv,
-            gv=0.0,
+            gv=row.mv if row.is_guaranteed else 0.0,
         )
         for policy_id, row in enumerate(profile, start=first_policy_id)
     ]
@@ -345,7 +359,7 @@ class UnitLinkedPortfolio:
     def guarantee_shortfall(self, mv_df: pd.DataFrame, gv_df: pd.DataFrame, as_of: date) -> float:
         """
         Sum the amounts by which GV is above MV at as_of: what it would cost to pay every
-        guarantee if all customers claimed on that date. A policy worth more than its guarantee
+        guarantee if all customers claimed on that date, whichever events the fund covers. A policy worth more than its guarantee
         counts as 0, so it does not make up for the shortfall of another one.
 
         Parameters

@@ -43,18 +43,34 @@ def test_get_unit_linked_fund() -> None:
     assert fund.guaranteed_rate == 0.02
 
 
+FUND_HEADER = "Fund_ID,Lapse_Rate,Admin_Fee,Entry_Fee,Premium_Growth,Guaranteed_Rate,Guarantee_On_Death,Guarantee_On_Lapse"
+
+
 @pytest.mark.parametrize("header, row, message", [
-    ("Fund_ID,Lapse_Rate,Admin_Fee,Entry_Fee,Premium_Growth", "1,0.04,0.01,0.03,0.02", "has no Guaranteed_Rate column"),
-    ("Fund_ID,Lapse_Rate,Admin_Fee,Entry_Fee,Premium_Growth,Guaranteed_Rate", "1,0.04,0.01,0.03,0.02,", "could not convert"),
-    ("Fund_ID,Lapse_Rate,Admin_Fee,Entry_Fee,Premium_Growth,Guaranteed_Rate", "1,0.04,0.01,0.03,0.02", "NoneType"),
-    ("Fund_ID,Lapse_Rate,Admin_Fee,Entry_Fee,Premium_Growth,Guaranteed_Rate", "1,0.04,0.01,0.03,0.02,2%", "could not convert"),
-    ("Fund_ID,Lapse_Rate,Admin_Fee,Entry_Fee,Premium_Growth,Guaranteed_Rate", "1,0.04,0.01,0.03,0.02,-0.01", "Guaranteed rate"),
+    (
+        "Fund_ID,Lapse_Rate,Admin_Fee,Entry_Fee,Premium_Growth", "1,0.04,0.01,0.03,0.02",
+        "has no Guaranteed_Rate, Guarantee_On_Death, Guarantee_On_Lapse column",
+    ),
+    (FUND_HEADER, "1,0.04,0.01,0.03,0.02,,1,1", "could not convert"),
+    (FUND_HEADER, "1,0.04,0.01,0.03,0.02,2%,1,1", "could not convert"),
+    (FUND_HEADER, "1,0.04,0.01,0.03,0.02,-0.01,1,1", "Guaranteed rate"),
+    (FUND_HEADER, "1,0.04,0.01,0.03,0.02,0.02", "Guarantee_On_Death must be 0 or 1, not None"),
+    (FUND_HEADER, "1,0.04,0.01,0.03,0.02,0.02,yes,1", "Guarantee_On_Death must be 0 or 1, not 'yes'"),
+    (FUND_HEADER, "1,0.04,0.01,0.03,0.02,0.02,1,", "Guarantee_On_Lapse must be 0 or 1, not ''"),
 ])
-def test_fund_with_a_wrong_guaranteed_rate_raises(tmp_path: Path, header: str, row: str, message: str) -> None:
+def test_fund_with_a_wrong_guarantee_raises(tmp_path: Path, header: str, row: str, message: str) -> None:
     path = tmp_path / "Fund.csv"
     path.write_text(f"{header}\n{row}\n")
     with pytest.raises(ValueError, match=f"Fund.csv.*{message}"):
         get_unit_linked_fund(str(path))
+
+
+def test_fund_reads_which_events_the_guarantee_covers(tmp_path: Path) -> None:
+    path = tmp_path / "Fund.csv"
+    path.write_text(f"{FUND_HEADER}\n1,0.04,0.01,0.03,0.02,0.02,1,0\n")
+    fund = get_unit_linked_fund(str(path))
+    assert fund.guarantee_on_death is True
+    assert fund.guarantee_on_lapse is False
 
 
 def test_guaranteed_value_without_a_guarantee_raises(tmp_path: Path) -> None:

@@ -62,8 +62,8 @@ These files in `Input/` steer the trading and the new business:
 | --- | --- |
 | `Allocation_Bands.csv` | Minimum and maximum weight of an asset class or sector, as a share of the invested assets |
 | `New_Corporate_Bonds.csv`, `New_Government_Bonds.csv` | Term and coupons a year of the newly issued bonds that the model can buy |
-| `Unit_Linked_Fund.csv` | Fees, lapse rate, premium growth and guaranteed rate of the unit-linked policies. The guarantees are tracked but not paid yet |
-| `Unit_Linked_New_Business.csv` | Policies sold every year in `unit_linked` mode |
+| `Unit_Linked_Fund.csv` | Fees, lapse rate, premium growth and guaranteed rate of the unit-linked policies, and whether the insurer pays the guarantee on death and on lapse |
+| `Unit_Linked_New_Business.csv` | Policies sold every year in `unit_linked` mode, and which of them have a guarantee |
 | `Cashflow_New_Business.csv` | Premium and payment for new business every year in `cashflow` mode, both 0 for now |
 
 A file with only its header row switches that feature off. [AGENTS.md](AGENTS.md#inputs-and-outputs) describes every input file.

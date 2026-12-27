@@ -12,6 +12,8 @@ def sample_fund() -> UnitLinkedFund:
         entry_fee=0.02,
         premium_growth=0.02,
         guaranteed_rate=0.01,
+        guarantee_on_death=True,
+        guarantee_on_lapse=True,
     )
 
 
@@ -22,6 +24,8 @@ def test_construct(sample_fund: UnitLinkedFund) -> None:
     assert sample_fund.entry_fee == 0.02
     assert sample_fund.premium_growth == 0.02
     assert sample_fund.guaranteed_rate == 0.01
+    assert sample_fund.guarantee_on_death is True
+    assert sample_fund.guarantee_on_lapse is True
 
 
 def test_invalid_lapse_rate() -> None:
@@ -33,6 +37,8 @@ def test_invalid_lapse_rate() -> None:
             entry_fee=0.02,
             premium_growth=0.02,
             guaranteed_rate=0.01,
+            guarantee_on_death=True,
+            guarantee_on_lapse=True,
         )
 
 
@@ -45,6 +51,8 @@ def test_negative_premium_growth() -> None:
             entry_fee=0.02,
             premium_growth=-0.01,
             guaranteed_rate=0.01,
+            guarantee_on_death=True,
+            guarantee_on_lapse=True,
         )
 
 
@@ -58,4 +66,6 @@ def test_invalid_guaranteed_rate(rate: float) -> None:
             entry_fee=0.02,
             premium_growth=0.02,
             guaranteed_rate=rate,
+            guarantee_on_death=True,
+            guarantee_on_lapse=True,
         )

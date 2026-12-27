@@ -5,7 +5,7 @@ import random
 import pandas as pd
 import pytest
 
-from osem.UnitLinkedClasses import UnitLinkedPolicy, UnitLinkedFund, UnitLinkedPortfolio
+from osem.UnitLinkedClasses import PolicyExit, UnitLinkedPolicy, UnitLinkedFund, UnitLinkedPortfolio
 from osem.SocietyClass import Society
 from osem.MainLoop import (
     capitalize_policies,
@@ -14,6 +14,7 @@ from osem.MainLoop import (
     apply_admin_fees,
     apply_mortality,
     apply_lapse,
+    find_policy_exits,
     process_unit_linked_period,
     record_policy_history,
 )
@@ -51,6 +52,8 @@ def fund() -> UnitLinkedFund:
         entry_fee=0.02,
         premium_growth=0.02,
         guaranteed_rate=0.01,
+        guarantee_on_death=True,
+        guarantee_on_lapse=True,
     )
 
 
@@ -409,9 +412,92 @@ def test_record_policy_history_keeps_exited_policy(policies: dict[int, UnitLinke
     assert by_policy[1]["Exit_Type"] == "Death"
     assert by_policy[1]["Closing_MV"] == 0.0
     assert by_policy[1]["Amount_Paid"] == pytest.approx(exits[0].amount_paid)
+    assert by_policy[1]["Guarantee_Paid"] == 0.0
     assert by_policy[2]["Exit_Type"] == ""
     assert by_policy[2]["Closing_MV"] == pytest.approx(float(mv[current].loc[2]))
     assert by_policy[2]["Is_Guaranteed"] is True
+
+
+# The draws at which policy 1 survives the period and policy 2, the guaranteed one, leaves
+EXIT_DRAWS = {"Death": [0.99, 0.0, 0.99], "Lapse": [0.99, 0.99, 0.99, 0.0]}
+# Policy 2 a period later: 5% return and the premium of 2,000 with 2% growth after the entry fee of 2%,
+# in MV also less the admin fee of 0.5%
+CLOSING_MV = (200000.0 * 1.05 + 2000.0 * 1.02 * 0.98) * 0.995
+
+
+@pytest.mark.parametrize("exit_type, paid, other", [
+    ("Death", "death_guarantee", "lapse_guarantee"), ("Lapse", "lapse_guarantee", "death_guarantee"),
+])
+def test_insurer_tops_up_to_the_guaranteed_value(
+    policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society, exit_type: str, paid: str, other: str
+) -> None:
+    policies[2] = replace(policies[2], gv=250000.0)
+    closing_gv = 250000.0 * 1.01 + 2000.0 * 1.02 * 0.98
+
+    _, _, _, _, cfs, exits = _run_period(policies, fund, society, EXIT_DRAWS[exit_type])
+
+    assert [(e.policy_id, e.exit_type) for e in exits] == [(2, exit_type)]
+    assert exits[0].amount_paid == pytest.approx(closing_gv)
+    assert exits[0].guarantee_paid == pytest.approx(closing_gv - CLOSING_MV)
+    assert cfs[paid] == exits[0].guarantee_paid
+    assert cfs[other] == 0.0
+    # The fund pays only the policy's own value
+    assert cfs["death"] + cfs["surrender"] == pytest.approx(CLOSING_MV)
+
+
+@pytest.mark.parametrize("exit_type", ["Death", "Lapse"])
+@pytest.mark.parametrize("reason", ["gv below mv", "event not covered", "not guaranteed"])
+def test_no_top_up(
+    policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society, exit_type: str, reason: str
+) -> None:
+    if reason == "event not covered":
+        policies[2] = replace(policies[2], gv=250000.0)
+        fund = replace(fund, guarantee_on_death=exit_type != "Death", guarantee_on_lapse=exit_type != "Lapse")
+    elif reason == "not guaranteed":
+        policies[2] = replace(policies[2], is_guaranteed=False, gv=0.0)
+
+    *_, cfs, exits = _run_period(policies, fund, society, EXIT_DRAWS[exit_type])
+
+    assert exits[0].guarantee_paid == 0.0
+    assert exits[0].amount_paid == pytest.approx(CLOSING_MV)
+    assert cfs["death_guarantee"] == cfs["lapse_guarantee"] == 0.0
+
+
+def test_no_top_up_when_the_guarantee_equals_the_value() -> None:
+    day = date(2024, 4, 29)
+    values = pd.DataFrame({day: [100.0]}, index=[1])
+    exits = find_policy_exits(values, values.drop(index=[1]), values, day, "Death", True)
+    assert exits == [PolicyExit(1, "Death", 100.0, 0.0)]
+
+
+def test_guarantee_over_two_years_matches_a_hand_calculation(
+    policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, society: Society
+) -> None:
+    # Policy 2 starts with MV 200,000 and GV 150,000. The market falls by 40% and then stays flat
+    mv, gv, premium = _state(date(2023, 4, 29), {2: policies[2]})
+    dates = [date(2023, 4, 29), date(2024, 4, 29), date(2025, 4, 29)]
+    for period, (portfolio_return, draws) in enumerate([(-0.4, [0.99, 0.99]), (0.0, [0.99, 0.0])]):
+        mv, gv, premium, cfs, exits = process_unit_linked_period(
+            current_date=dates[period + 1],
+            previous_date=dates[period],
+            portfolio_return=portfolio_return,
+            time=1.0,
+            mv_df=mv,
+            gv_df=gv,
+            premium_df=premium,
+            policies=policies,
+            fund=fund,
+            society=society,
+            random_seed=42,
+            proj_period=period,
+            rng=_FixedDraws(draws),
+        )
+    # Net premiums: 1999.2 and 2039.184
+    # MV: (120000 + 1999.2) x 0.995 = 121389.204, then (121389.204 + 2039.184) x 0.995 = 122811.24606
+    # GV: 150000 x 1.01 + 1999.2 = 153499.2, then 153499.2 x 1.01 + 2039.184 = 157073.376
+    assert cfs["surrender"] == pytest.approx(122811.24606)
+    assert cfs["lapse_guarantee"] == pytest.approx(157073.376 - 122811.24606)
+    assert exits[0].amount_paid == pytest.approx(157073.376)
 
 
 # Per-policy loops for capitalize_policies, apply_premiums, grow_guarantees and apply_admin_fees,
@@ -489,7 +575,10 @@ def _random_book(seed: int, n: int, unsorted: bool)-> tuple[dict[int, UnitLinked
 
 @pytest.mark.parametrize("seed, n, unsorted", [(1, 0, False), (2, 1, False), (3, 500, False), (4, 500, True)])
 def test_column_policy_steps_match_the_per_policy_loops_exactly(seed: int, n: int, unsorted: bool)-> None:
-    fund = UnitLinkedFund(fund_id=1, lapse_rate=0.03, admin_fee=0.0123, entry_fee=0.0371, premium_growth=0.0217, guaranteed_rate=0.0123)
+    fund = UnitLinkedFund(
+        fund_id=1, lapse_rate=0.03, admin_fee=0.0123, entry_fee=0.0371, premium_growth=0.0217,
+        guaranteed_rate=0.0123, guarantee_on_death=True, guarantee_on_lapse=True,
+    )
     time = 366 / 365.25
     policies, mv, gv, prem, t1 = _random_book(seed, n, unsorted)
 

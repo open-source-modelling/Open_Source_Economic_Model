@@ -110,6 +110,11 @@ def unit_linked_results() -> pd.DataFrame:
         "New business premium cash flow": [NO_VALUE] * 3,
         "New business payment cash flow": [NO_VALUE] * 3,
         "Company account": [0.0, 4.0, 6.5],
+        "UL guaranteed value": [0.0, 0.0, 0.0],
+        "UL guarantee shortfall": [0.0, 0.0, 0.0],
+        "UL mortality guarantee cash flow": [NO_VALUE, 0.0, 0.0],
+        "UL lapse guarantee cash flow": [NO_VALUE, 0.0, 0.0],
+        "Company account after guarantee shortfall": [0.0, 4.0, 6.5],
         **_sector_columns({
             Sector.FINANCIALS: [500.0, 491.0, 463.0],
             Sector.GOVERNMENT: [100.0, 200.0, 0.0],
@@ -121,11 +126,11 @@ def unit_linked_results() -> pd.DataFrame:
 @pytest.fixture
 def policy_history() -> pd.DataFrame:
     return pd.DataFrame([
-        {"Date": DATES[0], "Policy_ID": 1, "Is_Guaranteed": False, "Closing_MV": 250.0, "Exit_Type": "", "Amount_Paid": 0.0},
-        {"Date": DATES[0], "Policy_ID": 2, "Is_Guaranteed": True, "Closing_MV": 50.0, "Exit_Type": "", "Amount_Paid": 0.0},
-        {"Date": DATES[1], "Policy_ID": 1, "Is_Guaranteed": False, "Closing_MV": 268.0, "Exit_Type": "", "Amount_Paid": 0.0},
-        {"Date": DATES[1], "Policy_ID": 2, "Is_Guaranteed": True, "Closing_MV": 0.0, "Exit_Type": "Lapse", "Amount_Paid": 50.0},
-        {"Date": DATES[2], "Policy_ID": 1, "Is_Guaranteed": False, "Closing_MV": 0.0, "Exit_Type": "Death", "Amount_Paid": 280.5},
+        {"Date": DATES[0], "Policy_ID": 1, "Is_Guaranteed": False, "Closing_MV": 250.0, "Exit_Type": "", "Amount_Paid": 0.0, "Guarantee_Paid": 0.0},
+        {"Date": DATES[0], "Policy_ID": 2, "Is_Guaranteed": True, "Closing_MV": 50.0, "Exit_Type": "", "Amount_Paid": 0.0, "Guarantee_Paid": 0.0},
+        {"Date": DATES[1], "Policy_ID": 1, "Is_Guaranteed": False, "Closing_MV": 268.0, "Exit_Type": "", "Amount_Paid": 0.0, "Guarantee_Paid": 0.0},
+        {"Date": DATES[1], "Policy_ID": 2, "Is_Guaranteed": True, "Closing_MV": 0.0, "Exit_Type": "Lapse", "Amount_Paid": 50.0, "Guarantee_Paid": 0.0},
+        {"Date": DATES[2], "Policy_ID": 1, "Is_Guaranteed": False, "Closing_MV": 0.0, "Exit_Type": "Death", "Amount_Paid": 280.5, "Guarantee_Paid": 0.0},
     ])
 
 
@@ -136,13 +141,13 @@ def _sell_a_policy_in_the_first_year(results: pd.DataFrame, history: pd.DataFram
     results.loc[DATES[1], "UL new business premium cash flow"] = 100.0
     results.loc[DATES[1], "UL new policies"] = 1.0
     results.loc[DATES[1], "UL entry fee cash flow"] += 2.0
-    results.loc[DATES[1:], "Company account"] += 2.0
+    results.loc[DATES[1:], ["Company account", "Company account after guarantee shortfall"]] += 2.0
     results.loc[DATES[1:], "UL policies in force"] += 1.0
     for column in ("UL reserve", "UL new business reserve", "End market value", "Equity market value", sector_column(Sector.FINANCIALS)):
         results.loc[DATES[1:], column] += 98.0
     results.loc[DATES[2], ["Start market value", "After growth market value"]] += 98.0
     sold = pd.DataFrame([
-        {"Date": day, "Policy_ID": 3, "Is_Guaranteed": False, "Closing_MV": 98.0, "Exit_Type": "", "Amount_Paid": 0.0}
+        {"Date": day, "Policy_ID": 3, "Is_Guaranteed": False, "Closing_MV": 98.0, "Exit_Type": "", "Amount_Paid": 0.0, "Guarantee_Paid": 0.0}
         for day in DATES[1:]
     ])
     return results, pd.concat([history, sold], ignore_index=True)
@@ -292,13 +297,75 @@ def test_policies_keep_their_path_after_exit(unit_linked_results:pd.DataFrame, p
     assert policies[1]["exit"] == {"index": 1, "type": "Lapse", "amount": 50.0}
 
 
+def _pay_a_guarantee_on_the_lapse(results: pd.DataFrame, history: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    # Policy 2 lapses with a value of 50 and a guarantee of 60. The insurer pays the 10, so the
+    # company account goes from 4 to -6. At the modelling date the guarantee is 5 above the value
+    results, history = results.copy(), history.copy()
+    results["UL guaranteed value"] = [55.0, 0.0, 0.0]
+    results["UL guarantee shortfall"] = [5.0, 0.0, 0.0]
+    results.loc[DATES[1], "UL lapse guarantee cash flow"] = -10.0
+    results["Company account"] = [0.0, -6.0, -3.5]
+    results["Company account after guarantee shortfall"] = [-5.0, -6.0, -3.5]
+    lapse = history["Exit_Type"] == "Lapse"
+    history.loc[lapse, ["Amount_Paid", "Guarantee_Paid"]] = [60.0, 10.0]
+    return results, history
+
+
+def test_report_includes_the_guarantees_paid(unit_linked_results: pd.DataFrame, policy_history: pd.DataFrame) -> None:
+    without = build_report_data(unit_linked_results, policy_history, NO_BANDS)
+    data = build_report_data(*_pay_a_guarantee_on_the_lapse(unit_linked_results, policy_history), NO_BANDS)
+
+    assert without["has_guarantees"] is False
+    assert data["has_guarantees"] is True
+    assert data["paid_out"] == without["paid_out"] + 10.0
+    assert data["policies"][1]["exit"] == {"index": 1, "type": "Lapse", "amount": 60.0}
+    assert data["company_account"] == [0.0, -6.0, -3.5]
+    assert data["company_after_shortfall"] == [-5.0, -6.0, -3.5]
+    assert data["guaranteed_value"] == [55.0, 0.0, 0.0]
+    assert data["guarantee_shortfall"] == [5.0, 0.0, 0.0]
+    # Shown as amounts paid, so without the minus of the cash flow
+    assert data["death_guarantees"] == [None, 0.0, 0.0]
+    assert data["lapse_guarantees"] == [None, 10.0, 0.0]
+    # The insurer pays it, so nothing changes in the fund
+    assert data["flows"] == without["flows"]
+    assert data["reserve_movements"] == without["reserve_movements"]
+    assert [check["name"] for check in data["checks"] if not check["passed"]] == []
+
+
+def test_reconciliation_catches_a_guarantee_missing_from_the_company_account(
+    unit_linked_results: pd.DataFrame, policy_history: pd.DataFrame
+) -> None:
+    results, history = _pay_a_guarantee_on_the_lapse(unit_linked_results, policy_history)
+    results["Company account"] = unit_linked_results["Company account"]
+    results["Company account after guarantee shortfall"] = results["Company account"] - results["UL guarantee shortfall"]
+    checks = reconcile_results(results, history, NO_BANDS)
+    assert [check["name"] for check in checks if not check["passed"]] == ["Fees and guarantees add up to the company account"]
+
+
+def test_reconciliation_catches_a_shortfall_that_was_not_taken_off(
+    unit_linked_results: pd.DataFrame, policy_history: pd.DataFrame
+) -> None:
+    results, history = _pay_a_guarantee_on_the_lapse(unit_linked_results, policy_history)
+    results["Company account after guarantee shortfall"] = results["Company account"]
+    checks = reconcile_results(results, history, NO_BANDS)
+    assert [check["name"] for check in checks if not check["passed"]] == ["The shortfall is taken off the company account"]
+
+
+def test_reconciliation_catches_a_guarantee_missing_from_the_policies(
+    unit_linked_results: pd.DataFrame, policy_history: pd.DataFrame
+) -> None:
+    results, _ = _pay_a_guarantee_on_the_lapse(unit_linked_results, policy_history)
+    checks = reconcile_results(results, policy_history, NO_BANDS)
+    assert [check["name"] for check in checks if not check["passed"]] == ["Policy exits add up to the guarantees paid"]
+
+
 def test_report_draws_only_the_largest_policies(unit_linked_results:pd.DataFrame, policy_history:pd.DataFrame, monkeypatch: pytest.MonkeyPatch)-> None:
     monkeypatch.setattr(osem.ReportClass, "POLICY_LANES", 2)
     # A third policy as large as policy 1 at the modelling date: equal values go by policy id
     extra = pd.DataFrame([
-        {"Date": DATES[0], "Policy_ID": 3, "Is_Guaranteed": False, "Closing_MV": 250.0, "Exit_Type": "", "Amount_Paid": 0.0},
-        {"Date": DATES[1], "Policy_ID": 3, "Is_Guaranteed": False, "Closing_MV": 260.0, "Exit_Type": "", "Amount_Paid": 0.0},
-        {"Date": DATES[2], "Policy_ID": 3, "Is_Guaranteed": False, "Closing_MV": 270.0, "Exit_Type": "", "Amount_Paid": 0.0},
+        {"Date": DATES[0], "Policy_ID": 3, "Is_Guaranteed": False, "Closing_MV": 250.0, "Exit_Type": "", "Amount_Paid": 0.0, "Guarantee_Paid": 0.0},
+        {"Date": DATES[1], "Policy_ID": 3, "Is_Guaranteed": False, "Closing_MV": 260.0, "Exit_Type": "", "Amount_Paid": 0.0, "Guarantee_Paid": 0.0},
+        {"Date": DATES[2], "Policy_ID": 3, "Is_Guaranteed": False, "Closing_MV": 270.0, "Exit_Type": "", "Amount_Paid": 0.0, "Guarantee_Paid": 0.0},
     ])
     data = build_report_data(unit_linked_results, pd.concat([policy_history, extra], ignore_index=True), NO_BANDS)
 
@@ -312,7 +379,7 @@ def test_reconciliation_passes_on_consistent_results(cashflow_results:pd.DataFra
     assert len(checks) == 8
     assert all(check["passed"] for check in checks)
     checks = reconcile_results(unit_linked_results, policy_history, NO_BANDS)
-    assert len(checks) == 12
+    assert len(checks) == 15
     assert all(check["passed"] for check in checks)
 
 
@@ -536,12 +603,13 @@ def test_main_writes_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod
     # the purchases of new bonds and the new business of the two modes
     sector_columns = [sector_column(sector) for sector in Sector]
     columns: list[str] = results.columns.tolist()
-    assert columns[-len(sector_columns) - 12:] == [
+    assert columns[-len(sector_columns) - 15:] == [
         "Index market value", *sector_columns, "Band rebalancing sales", "Allocation bands breached",
         "New corporate bond purchases", "New government bond purchases",
         "UL new business premium cash flow", "UL new policies", "UL new business reserve",
         "New business premium cash flow", "New business payment cash flow",
         "UL guaranteed value", "UL guarantee shortfall",
+        "UL mortality guarantee cash flow", "UL lapse guarantee cash flow", "Company account after guarantee shortfall",
     ]
     assert all(results[column].notna().all() for column in sector_columns)
     for column in ("New corporate bond purchases", "New government bond purchases"):
@@ -671,7 +739,7 @@ def test_main_writes_report_without_policies(tmp_path: Path, monkeypatch: pytest
 
     history = pd.read_csv(tmp_path / "Output" / "UL_Policy_History.csv")
     assert history.empty
-    assert list(history.columns) == ["Date", "Policy_ID", "Is_Guaranteed", "Closing_MV", "Exit_Type", "Amount_Paid"]
+    assert list(history.columns) == ["Date", "Policy_ID", "Is_Guaranteed", "Closing_MV", "Exit_Type", "Amount_Paid", "Guarantee_Paid"]
     data = _report_data((tmp_path / "Output" / "Report.html").read_text(encoding="utf-8"))
     assert data["mode"] == "unit_linked"
     assert data["policies"] == []
@@ -680,8 +748,10 @@ def test_main_writes_report_without_policies(tmp_path: Path, monkeypatch: pytest
     assert all(check["passed"] for check in data["checks"])
 
 
-def test_main_records_the_guarantees_without_changing_anything_else(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_main_pays_the_guarantees_from_the_company_account_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     guarantee_columns = ["UL guaranteed value", "UL guarantee shortfall"]
+    paid_columns = ["UL mortality guarantee cash flow", "UL lapse guarantee cash flow"]
+    company_columns = ["Company account", "Company account after guarantee shortfall"]
     runs = {}
     # No policy guaranteed, then every policy guaranteed its value, and then ten times its value
     for multiple in (0, 1, 10):
@@ -711,11 +781,26 @@ def test_main_records_the_guarantees_without_changing_anything_else(tmp_path: Pa
     assert runs[1].loc[day, "UL guaranteed value"] == pytest.approx(
         (opening["MV"].sum() + opening["Premium"].sum() * 0.98) * grown
     )
-    # The guarantees are recorded, but they are not paid yet
+    # The insurer pays them, so nothing else changes: not the fund, its investments or who leaves
+    guarantees = guarantee_columns + paid_columns + company_columns
     for multiple in (1, 10):
         pd.testing.assert_frame_equal(
-            runs[multiple].drop(columns=guarantee_columns), runs[0].drop(columns=guarantee_columns), check_exact=True
+            runs[multiple].drop(columns=guarantees), runs[0].drop(columns=guarantees), check_exact=True
         )
+    paid = runs[10][paid_columns].fillna(0.0).sum(axis=1)
+    assert (runs[0][paid_columns].iloc[1:] == 0).all(axis=None)
+    assert paid.sum() < 0
+    assert runs[10]["Company account"].tolist() == pytest.approx((runs[0]["Company account"] + paid.cumsum()).tolist())
+    assert runs[10]["Company account"].iloc[-1] < 0
+    for results in runs.values():
+        assert results[company_columns[1]].tolist() == pytest.approx(
+            (results["Company account"] - results["UL guarantee shortfall"]).tolist()
+        )
+
+    history = pd.read_csv(tmp_path / "10" / "Output" / "UL_Policy_History.csv", keep_default_na=False)
+    assert history["Guarantee_Paid"].sum() == pytest.approx(-paid.sum())
+    data = _report_data((tmp_path / "10" / "Output" / "Report.html").read_text(encoding="utf-8"))
+    assert [check["name"] for check in data["checks"] if not check["passed"]] == []
 
 
 def _run_with_new_business(
@@ -725,7 +810,7 @@ def _run_with_new_business(
     tmp_path.mkdir()
     _set_up_run(tmp_path, monkeypatch, "unit_linked")
     file = tmp_path / FIXTURE_INPUT / "Unit_Linked_New_Business.csv"
-    file.write_text("\n".join(["Age,Is_Female,Premium,MV", *rows]) + "\n", encoding="utf-8")
+    file.write_text("\n".join(["Age,Is_Female,Is_Guaranteed,Premium,MV", *rows]) + "\n", encoding="utf-8")
     if not opening_policies:
         policies = tmp_path / FIXTURE_INPUT / "Unit_Linked_Policies.csv"
         policies.write_text(policies.read_text(encoding="utf-8-sig").splitlines()[0] + "\n", encoding="utf-8")
@@ -738,7 +823,7 @@ def _run_with_new_business(
     return results, history, _report_data((output / "Report.html").read_text(encoding="utf-8"))
 
 
-NEW_POLICIES = ["40,0,500,9800", "60,1,0,4900"]  # 14,700 in all, for an initial premium of 15,000
+NEW_POLICIES = ["40,0,0,500,9800", "60,1,0,0,4900"]  # 14,700 in all, for an initial premium of 15,000
 
 
 def test_main_sells_the_new_policies_every_year(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -802,6 +887,39 @@ def test_main_new_policies_do_not_disturb_the_opening_ones(tmp_path: Path, monke
     # The same seed gives the same run
     pd.testing.assert_frame_equal(again_results, new_results)
     pd.testing.assert_frame_equal(again_history, new_history)
+
+
+def test_main_guarantees_the_new_policies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Only the new policies: the opening ones would add their own guarantee
+    rows = ["40,0,{},500,9800", "60,1,{},0,4900"]
+    runs = {
+        guaranteed: _run_with_new_business(
+            tmp_path / str(guaranteed), monkeypatch, [row.format(guaranteed) for row in rows] * 10, opening_policies=False
+        )
+        for guaranteed in (0, 1)
+    }
+    (without, _, data_without), (results, history, data) = runs[0], runs[1]
+
+    assert (without["UL guaranteed value"] == 0).all()
+    assert data_without["has_guarantees"] is False
+    assert data["has_guarantees"] is True
+    assert (history["Is_Guaranteed"]).all()
+    # Each guarantee opens at the market value, 10 x 14,700 in all, on the date the policies are sold
+    first, second = results.index[1:3]
+    assert results.loc[first, "UL guaranteed value"] == pytest.approx(147000.0)
+    assert results.loc[first, "UL guarantee shortfall"] == 0
+    # A year later the ones still in force have grown at 2%, with the premium of 500 with 2% growth
+    # less the 2% entry fee, and the next policies have joined
+    in_force = history[(history["Date"] == second) & (history["Exit_Type"] == "") & (history["Policy_ID"] <= 20)]
+    years = (date.fromisoformat(second) - date.fromisoformat(first)).days / 365.25
+    # Odd ids are the first row of the file, even ids the second
+    odd = int((in_force["Policy_ID"] % 2 == 1).sum())
+    expected = (odd * (9800.0 + 500.0 * 0.98) + (len(in_force) - odd) * 4900.0) * 1.02 ** years + 147000.0
+    assert results.loc[second, "UL guaranteed value"] == pytest.approx(expected)
+    # The guarantee changes nothing in the fund, nor who dies and lapses
+    guarantees = [column for column in results.columns if "guarantee" in column.lower()] + ["Company account"]
+    pd.testing.assert_frame_equal(results.drop(columns=guarantees), without.drop(columns=guarantees), check_exact=True)
+    assert [check["name"] for check in data["checks"] if not check["passed"]] == []
 
 
 def test_main_sells_new_policies_without_opening_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

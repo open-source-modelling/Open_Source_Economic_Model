@@ -495,7 +495,13 @@ def main() -> None:
     ini_out["UL guarantee shortfall"] = [
         ul_ptf.guarantee_shortfall(ul_mv_df, ul_gv_df, settings.modelling_date) if ul_ptf is not None else None
     ]
-    
+    # Nobody dies or lapses at the modelling date, and the company account starts at 0
+    ini_out["UL mortality guarantee cash flow"] = [None]
+    ini_out["UL lapse guarantee cash flow"] = [None]
+    ini_out["Company account after guarantee shortfall"] = [
+        0.0 - ul_ptf.guarantee_shortfall(ul_mv_df, ul_gv_df, settings.modelling_date) if ul_ptf is not None else None
+    ]
+
     summary_df = pd.DataFrame(data = ini_out, index=[settings.modelling_date]) 
 
     # -------- GENERATE VECTOR OF NEXT PERIODS -------
@@ -729,6 +735,15 @@ def main() -> None:
             fees = ul_cfs["entry_fee"] + ul_cfs["admin_fee"]
             bank_account[current_date] -= fees
             company_account[current_date] += fees
+            # The insurer pays what the guarantees are above the policies' MV. This never passes through
+            # the bank account, so it changes nothing in the fund. The company account may go below zero
+            company_account[current_date] -= ul_cfs["death_guarantee"] + ul_cfs["lapse_guarantee"]
+            company_balance = float(company_account[current_date].iloc[0])
+            if company_balance < 0 <= float(company_account[previous_date].iloc[0]):
+                logger.warning(
+                    f"The company account fell below zero on {current_date}: "
+                    "the guarantees have cost more than all the fees so far"
+                )
 
             policy_history += record_policy_history(current_date, ul_mv_df, ul_exits, ul_policies)
             policy_history += record_policy_history(current_date, nb_tables.mv, nb_exits, nb_policies)
@@ -741,21 +756,26 @@ def main() -> None:
             summary_df.loc[current_date, "UL lapse cash flow"] = -ul_cfs["surrender"]
             nb_reserve = ul_ptf.total_reserve(nb_tables.mv, current_date)
             summary_df.loc[current_date, "UL reserve"] = ul_ptf.total_reserve(ul_mv_df, current_date) + nb_reserve
-            summary_df.loc[current_date, "Company account"] = float(company_account[current_date].iloc[0])
-            
+            summary_df.loc[current_date, "Company account"] = company_balance
+
             summary_df.loc[current_date, "UL policies in force"] = ul_cfs["in_force"]
             summary_df.loc[current_date, "UL deaths"] = ul_cfs["deaths"]
             summary_df.loc[current_date, "UL lapses"] = ul_cfs["lapses"]
             summary_df.loc[current_date, "UL new business premium cash flow"] = initial_premium
             summary_df.loc[current_date, "UL new policies"] = len(new_policies)
             summary_df.loc[current_date, "UL new business reserve"] = nb_reserve
-            # Not paid to anyone yet: what the guarantees promise, and how far that is above the policies' MV
+            # What the guarantees of the policies still in force promise, and how far that is above their MV
             summary_df.loc[current_date, "UL guaranteed value"] = ul_ptf.total_guaranteed_value(
                 ul_gv_df, current_date
             ) + ul_ptf.total_guaranteed_value(nb_tables.gv, current_date)
-            summary_df.loc[current_date, "UL guarantee shortfall"] = ul_ptf.guarantee_shortfall(
+            shortfall = ul_ptf.guarantee_shortfall(
                 ul_mv_df, ul_gv_df, current_date
             ) + ul_ptf.guarantee_shortfall(nb_tables.mv, nb_tables.gv, current_date)
+            summary_df.loc[current_date, "UL guarantee shortfall"] = shortfall
+            summary_df.loc[current_date, "UL mortality guarantee cash flow"] = -ul_cfs["death_guarantee"]
+            summary_df.loc[current_date, "UL lapse guarantee cash flow"] = -ul_cfs["lapse_guarantee"]
+            # What the insurer would have left if it set the shortfall aside. No money moves for this
+            summary_df.loc[current_date, "Company account after guarantee shortfall"] = company_balance - shortfall
 
         # Matured bonds have no remaining flows and reprice to zero; close them so trade()
         # does not keep scaling units of positions that no longer exist.
@@ -958,7 +978,7 @@ def main() -> None:
         # Listed so that the file keeps its header even when there are no policies
         pd.DataFrame(
             policy_history,
-            columns=["Date", "Policy_ID", "Is_Guaranteed", "Closing_MV", "Exit_Type", "Amount_Paid"],
+            columns=["Date", "Policy_ID", "Is_Guaranteed", "Closing_MV", "Exit_Type", "Amount_Paid", "Guarantee_Paid"],
         ).to_csv(os.path.join(conf.output_path, "UL_Policy_History.csv"), index=False)
     # After the csv files are saved, so a problem with the report cannot lose the results
     logger.info("Create run report")

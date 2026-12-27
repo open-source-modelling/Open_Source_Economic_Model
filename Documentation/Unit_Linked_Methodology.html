@@ -466,7 +466,7 @@
         </div>
         <div class="concept-card">
           <h4>Guaranteed value (GV)</h4>
-          <p>Promise to the customer, tracked when <code>Is_Guaranteed = 1</code>. It grows at the fixed <code>Guaranteed_Rate</code> plus the net premiums, not with the market. It is not used in any payout yet: a policy is always paid its MV.</p>
+          <p>Promise to the customer, tracked when <code>Is_Guaranteed = 1</code>. It grows at the fixed <code>Guaranteed_Rate</code> plus the net premiums, not with the market. If it is above MV when the customer dies or lapses, the insurer pays the difference.</p>
         </div>
         <div class="concept-card">
           <h4>Single pool</h4>
@@ -478,7 +478,7 @@
         </div>
         <div class="concept-card">
           <h4>Company account</h4>
-          <p>Insurer cash balance (<code>company_account</code>). Receives entry fee (gross − net premium) and admin fee — never passed through <code>trade()</code>.</p>
+          <p>Insurer cash balance (<code>company_account</code>). Receives entry fee (gross − net premium) and admin fee, and pays the guarantees — never passed through <code>trade()</code>.</p>
         </div>
         <div class="concept-card">
           <h4>time_frac</h4>
@@ -550,6 +550,8 @@
           <tr><td>Entry_Fee</td><td>0.02</td><td>Fixed % of gross premium → company_account</td></tr>
           <tr><td>Premium_Growth</td><td>0.02</td><td>Annual growth rate applied to premium (via time_frac)</td></tr>
           <tr><td>Guaranteed_Rate</td><td>0.02</td><td>Annual growth rate of every guaranteed value (via time_frac), from 0 to 1</td></tr>
+          <tr><td>Guarantee_On_Death</td><td>1</td><td>1 if the insurer pays the guarantee on death, 0 if not</td></tr>
+          <tr><td>Guarantee_On_Lapse</td><td>1</td><td>1 if the insurer pays the guarantee on lapse, 0 if not</td></tr>
         </tbody>
       </table>
 
@@ -569,6 +571,7 @@
         <tbody>
           <tr><td>Age</td><td>40</td><td>Age of the customer in whole years on joining</td></tr>
           <tr><td>Is_Female</td><td>0</td><td>0 or 1, selects the mortality table</td></tr>
+          <tr><td>Is_Guaranteed</td><td>0</td><td>0 or 1, whether the policy has a guarantee. Its GV then opens at MV</td></tr>
           <tr><td>Premium</td><td>50</td><td>Yearly premium. The first one is paid a year after joining, with a year of premium growth</td></tr>
           <tr><td>MV</td><td>5000</td><td>Market value the policy opens with, paid for with the initial premium</td></tr>
         </tbody>
@@ -688,18 +691,18 @@
       <div class="formula-card">
         <span class="step-num">4</span><h4>Mortality sampling (stochastic)</h4>
         <div class="formula">For each active policy: q<sub>annual</sub> ← mortality_table[sex, age] &nbsp;;&nbsp; q<sub>period</sub> ← 1 − (1 − q<sub>annual</sub>)<sup>time_frac</sup><br>
-        Draw u ~ Uniform(0,1) from the sequence of the period (seed = random_seed + number of the period, counted from 0). If u &lt; q<sub>period</sub>: bank_account −= MV ; remove policy. Else: keep MV unchanged.</div>
+        Draw u ~ Uniform(0,1) from the sequence of the period (seed = random_seed + number of the period, counted from 0). If u &lt; q<sub>period</sub>: bank_account −= MV ; company_account −= max(GV − MV, 0) if Guarantee_On_Death = 1 ; remove policy. Else: keep MV unchanged.</div>
       </div>
       <div class="formula-card">
         <span class="step-num">5</span><h4>Lapse sampling (survivors only)</h4>
         <div class="formula">lapse<sub>period</sub> ← 1 − (1 − lapse_rate)<sup>time_frac</sup><br>
-        For each remaining policy: draw u ~ Uniform(0,1). If u &lt; lapse<sub>period</sub>: bank_account −= MV ; remove policy. Else: keep MV unchanged.</div>
+        For each remaining policy: draw u ~ Uniform(0,1). If u &lt; lapse<sub>period</sub>: bank_account −= MV ; company_account −= max(GV − MV, 0) if Guarantee_On_Lapse = 1 ; remove policy. Else: keep MV unchanged.</div>
       </div>
       <div class="formula-card">
         <span class="step-num">6</span><h4>New policies</h4>
         <div class="formula">For each row of Unit_Linked_New_Business.csv: initial_premium ← MV / (1 − entry_fee) &nbsp;;&nbsp; entry_fee_cash ← initial_premium − MV<br>
         bank_account += initial_premium ; bank_account −= entry_fee_cash ; company_account += entry_fee_cash<br>
-        Add a policy with this MV and Premium</div>
+        Add a policy with this MV and Premium, and GV = MV if Is_Guaranteed = 1</div>
         <p style="font-size:0.85rem;color:var(--text-muted);margin:0.5rem 0 0">New policies join at the end of the period, so their first return, yearly premium, admin fee and chance of death or lapse come in the next one. Assets and reserve both rise by the opening MV, so the surplus does not change when they join. They have their own random draws, so they do not change which of the opening policies die or lapse.</p>
       </div>
       <div class="formula-card">
@@ -792,7 +795,7 @@
             <td><code>company_account</code></td>
             <td>Insurer</td>
             <td>Entry fee, admin fee</td>
-            <td>— (accumulates; payout not modelled in MVP)</td>
+            <td>Guarantees on death and lapse, max(GV − MV, 0)</td>
           </tr>
         </tbody>
       </table>
@@ -825,6 +828,9 @@
           <text x="250" y="125" font-size="8" fill="#6366f1">entry fee (gross−net) + admin</text>
           <path d="M300,85 Q410,55 520,62" fill="none" stroke="#dc2626" stroke-width="2" marker-end="url(#arrow)"/>
           <path d="M300,115 Q410,145 520,138" fill="none" stroke="#dc2626" stroke-width="2" marker-end="url(#arrow)"/>
+          <path d="M480,78 L515,78" fill="none" stroke="#6366f1" stroke-width="2" marker-end="url(#arrow)"/>
+          <path d="M480,122 L515,122" fill="none" stroke="#6366f1" stroke-width="2" marker-end="url(#arrow)"/>
+          <text x="498" y="103" text-anchor="middle" font-size="8" fill="#6366f1">guarantees</text>
         </svg>
         <figcaption>Fund bank receives gross premium and pays the entry and admin fees to company_account</figcaption>
       </figure>
@@ -846,11 +852,13 @@
           <tr><td>Death benefit (liquidation)</td><td><code>bank_account</code> debit</td><td>UL mortality cash flow</td><td>Negative</td></tr>
           <tr><td>Surrender (liquidation)</td><td><code>bank_account</code> debit</td><td>UL lapse cash flow</td><td>Negative</td></tr>
           <tr><td>UL reserve</td><td>—</td><td>UL reserve</td><td>Level (active policies only)</td></tr>
+          <tr><td>Guarantee paid on death / lapse</td><td><code>company_account</code> debit</td><td>UL mortality guarantee cash flow / UL lapse guarantee cash flow</td><td>0 or negative</td></tr>
           <tr><td>Company balance</td><td>—</td><td>Company account</td><td>Level</td></tr>
           <tr><td>Policy counts</td><td>—</td><td>UL policies in force / UL deaths / UL lapses / UL new policies</td><td>Count</td></tr>
           <tr><td>Reserve of the policies sold during the run</td><td>—</td><td>UL new business reserve</td><td>Level (part of UL reserve)</td></tr>
           <tr><td>Guaranteed value of the policies in force</td><td>—</td><td>UL guaranteed value</td><td>Level</td></tr>
           <tr><td>Guarantees above the policies' MV, Σ max(GV − MV, 0)</td><td>—</td><td>UL guarantee shortfall</td><td>Level (0 or more)</td></tr>
+          <tr><td>Company balance less the shortfall</td><td>—</td><td>Company account after guarantee shortfall</td><td>Level</td></tr>
         </tbody>
       </table>
     </section>
@@ -936,7 +944,7 @@
         <li><strong>Reserve bridge:</strong> Δ(UL reserve) reflects capitalization + net premiums − admin fees on every policy in force (charged before deaths and lapses), minus full MV of liquidated policies (not proportional q × MV), plus the opening MV of new policies</li>
         <li><strong>t₀ consistency:</strong> UL reserve at modelling date = sum of uploaded in-force MV values</li>
         <li><strong>Fund cash bridge:</strong> Start cash + asset cash flows + gross UL premiums + initial premiums − entry and admin fees − liquidation payouts + trade effect ≈ End cash</li>
-        <li><strong>Company account bridge:</strong> closing = opening + entry fees + admin fees</li>
+        <li><strong>Company account bridge:</strong> closing = opening + entry fees + admin fees − guarantees paid</li>
         <li><strong>Policy count:</strong> previous period in force + new policies − deaths − lapses = policies in force</li>
         <li><strong>Reproducibility:</strong> identical inputs and <code>random_seed</code> → identical death/lapse outcomes</li>
         <li><strong>Sign consistency:</strong> Benefit columns negative; premium and fee inflow columns positive</li>
@@ -977,7 +985,7 @@
           <tr><td>Sales that change from year to year</td><td>Future</td><td>MVP: the same policies are sold on every projection date, without selling costs</td></tr>
           <tr><td>Lifecycle fund migration</td><td>Future</td><td>Transition age, per-fund asset buckets</td></tr>
           <tr><td>Full RESERVE() DCF</td><td>Future</td><td>Yield curve + future CF projection</td></tr>
-          <tr><td>Company account payouts</td><td>Future</td><td>Company account currently accumulates only</td></tr>
+          <tr><td>Company account payouts</td><td>Future</td><td>Payouts to shareholders. The company account pays only the guarantees</td></tr>
           <tr><td>Morbidity / retirement</td><td>Future</td><td>MVP: only the mortality table is used</td></tr>
           <tr><td>Multi-fund asset allocation</td><td>Future</td><td>MVP: single pooled portfolio</td></tr>
         </tbody>

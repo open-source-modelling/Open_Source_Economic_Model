@@ -592,15 +592,39 @@ def reconcile_results(results: pd.DataFrame, history: pd.DataFrame, bands: Alloc
             pd.Series(1.0, index=results.index[1:]),
         ))
 
+        company = results["Company account"]
+        fees = results["UL entry fee cash flow"] + results["UL admin fee cash flow"]
+        guarantees = results["UL mortality guarantee cash flow"] + results["UL lapse guarantee cash flow"]
+        checks.append(_check(
+            "Fees and guarantees add up to the company account",
+            (company.shift(1) + fees + guarantees - company).iloc[1:],
+            # The account itself can be close to 0, so the amounts that moved it count too
+            (company.shift(1).abs() + fees - guarantees).iloc[1:],
+        ))
+
+        shortfall = results["UL guarantee shortfall"]
+        checks.append(_check(
+            "The shortfall is taken off the company account",
+            company - shortfall - results["Company account after guarantee shortfall"],
+            company.abs() + shortfall,
+        ))
+
         by_date = history.groupby("Date")
         values = by_date["Closing_MV"].sum().reindex(results.index, fill_value=0.0)
         paid = by_date["Amount_Paid"].sum().reindex(results.index, fill_value=0.0)
+        guarantees_paid = by_date["Guarantee_Paid"].sum().reindex(results.index, fill_value=0.0)
         checks.append(_check("Policy values add up to the reserve", values - reserve, reserve))
         outflows = (results["UL mortality cash flow"] + results["UL lapse cash flow"]).iloc[1:]
         checks.append(_check(
             "Policy exits add up to deaths and lapses",
-            paid.iloc[1:] + outflows,
+            # The fund pays the exits without the guarantees, which the insurer adds
+            (paid - guarantees_paid).iloc[1:] + outflows,
             reserve.shift(1).iloc[1:],
+        ))
+        checks.append(_check(
+            "Policy exits add up to the guarantees paid",
+            (guarantees_paid + guarantees).iloc[1:],
+            guarantees.iloc[1:],
         ))
     return checks
 
@@ -632,7 +656,11 @@ def build_report_data(
     flows = _asset_flows(results, unit_linked)
 
     if unit_linked:
-        payouts = (results["UL mortality cash flow"].fillna(0.0) + results["UL lapse cash flow"].fillna(0.0))
+        # What the customers received: from the fund, and from the insurer for the guarantees
+        payouts = sum((results[column].fillna(0.0) for column in (
+            "UL mortality cash flow", "UL lapse cash flow",
+            "UL mortality guarantee cash flow", "UL lapse guarantee cash flow",
+        )), pd.Series(0.0, index=results.index))
     else:
         payouts = results["Liability cash flow"].fillna(0.0) + results["New business payment cash flow"].fillna(0.0)
     paid_positions = [position for position, payout in enumerate(payouts.tolist()) if payout != 0.0]
@@ -668,6 +696,12 @@ def build_report_data(
     if unit_linked:
         data["reserve_movements"] = {name: _values(movement) for name, movement in _reserve_movements(results).items()}
         data["company_account"] = _values(results["Company account"])
+        data["guaranteed_value"] = _values(results["UL guaranteed value"])
+        data["guarantee_shortfall"] = _values(results["UL guarantee shortfall"])
+        data["death_guarantees"] = _values(-results["UL mortality guarantee cash flow"])
+        data["lapse_guarantees"] = _values(-results["UL lapse guarantee cash flow"])
+        data["company_after_shortfall"] = _values(results["Company account after guarantee shortfall"])
+        data["has_guarantees"] = bool((results["UL guaranteed value"] > 0).any())
         data["policies_in_force"] = _values(results["UL policies in force"])
         data["policies"] = _build_policies(results, history, POLICY_LANES)
         # The lanes are of the policies at the start of the run, so those sold later are counted apart

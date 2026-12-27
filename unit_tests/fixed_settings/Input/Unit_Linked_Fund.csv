@@ -1,2 +1,2 @@
-Fund_ID,Lapse_Rate,Admin_Fee,Entry_Fee,Premium_Growth,Guaranteed_Rate
-1,0.03,0.005,0.02,0.02,0.02
+Fund_ID,Lapse_Rate,Admin_Fee,Entry_Fee,Premium_Growth,Guaranteed_Rate,Guarantee_On_Death,Guarantee_On_Lapse
+1,0.03,0.005,0.02,0.02,0.02,1,1

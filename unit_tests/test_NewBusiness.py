@@ -18,12 +18,12 @@ from osem.UnitLinkedClasses import (
     new_business_premium,
 )
 
-HEADER = "Age,Is_Female,Premium,MV\n"
+HEADER = "Age,Is_Female,Is_Guaranteed,Premium,MV\n"
 CASHFLOW_HEADER = "Premium,Payment\n"
 JOINING_DATE = date(2027, 9, 30)
 PROFILE = [
-    NewBusinessPolicy(age=40, is_female=False, premium=50.0, mv=5000.0),
-    NewBusinessPolicy(age=60, is_female=True, premium=0.0, mv=2500.0),
+    NewBusinessPolicy(age=40, is_female=False, is_guaranteed=False, premium=50.0, mv=5000.0),
+    NewBusinessPolicy(age=60, is_female=True, is_guaranteed=True, premium=0.0, mv=2500.0),
 ]
 
 
@@ -38,7 +38,10 @@ def _cashflow_file(tmp_path: Path, text: str) -> str:
 
 
 def _fund(entry_fee: float) -> UnitLinkedFund:
-    return UnitLinkedFund(fund_id=1, lapse_rate=0.04, admin_fee=0.01, entry_fee=entry_fee, premium_growth=0.02, guaranteed_rate=0.0)
+    return UnitLinkedFund(
+        fund_id=1, lapse_rate=0.04, admin_fee=0.01, entry_fee=entry_fee, premium_growth=0.02,
+        guaranteed_rate=0.0, guarantee_on_death=True, guarantee_on_lapse=True,
+    )
 
 
 @pytest.mark.parametrize("ini", ["ALM.ini", "unit_tests/fixed_settings/ALM.ini", "notebooks/data/notebooks.ini"])
@@ -63,31 +66,33 @@ def test_fixture_and_notebook_files_hold_only_a_header(ini: str) -> None:
 
 
 def test_get_unit_linked_new_business(tmp_path: Path) -> None:
-    assert get_unit_linked_new_business(_file(tmp_path, HEADER + "40,0,50,5000\n60,1,0,2500\n")) == PROFILE
+    assert get_unit_linked_new_business(_file(tmp_path, HEADER + "40,0,0,50,5000\n60,1,1,0,2500\n")) == PROFILE
 
 
 @pytest.mark.parametrize("row, message", [
-    ("40.5,0,50,5000", "40.5"),
-    (",0,50,5000", "invalid literal"),
-    ("-1,0,50,5000", "Age must be between 0 and 120"),
-    ("121,0,50,5000", "Age must be between 0 and 120"),
-    ("40,2,50,5000", "Is_Female must be 0 or 1"),
-    ("40,,50,5000", "Is_Female must be 0 or 1"),
-    ("40,0,-1,5000", "Premium must be 0 or more"),
-    ("40,0,nan,5000", "Premium must be 0 or more"),
-    ("40,0,50,-1", "MV must be 0 or more"),
-    ("40,0,50,inf", "MV must be 0 or more"),
-    ("40,0,50,abc", "abc"),
-    ("40,0,50", "NoneType"),
-    ("40,0,0,0", "cannot both be 0"),
+    ("40.5,0,0,50,5000", "40.5"),
+    (",0,0,50,5000", "invalid literal"),
+    ("-1,0,0,50,5000", "Age must be between 0 and 120"),
+    ("121,0,0,50,5000", "Age must be between 0 and 120"),
+    ("40,2,0,50,5000", "Is_Female must be 0 or 1"),
+    ("40,,0,50,5000", "Is_Female must be 0 or 1"),
+    ("40,0,0,-1,5000", "Premium must be 0 or more"),
+    ("40,0,0,nan,5000", "Premium must be 0 or more"),
+    ("40,0,0,50,-1", "MV must be 0 or more"),
+    ("40,0,0,50,inf", "MV must be 0 or more"),
+    ("40,0,0,50,abc", "abc"),
+    ("40,0,0,50", "NoneType"),
+    ("40,0,0,0,0", "cannot both be 0"),
+    ("40,0,2,50,5000", "Is_Guaranteed must be 0 or 1, not '2'"),
+    ("40,0,,50,5000", "Is_Guaranteed must be 0 or 1, not ''"),
 ])
 def test_bad_row_is_rejected_with_its_number_and_file(tmp_path: Path, row: str, message: str) -> None:
     with pytest.raises(ValueError, match=message) as error:
-        get_unit_linked_new_business(_file(tmp_path, HEADER + "40,0,50,5000\n" + row + "\n"))
+        get_unit_linked_new_business(_file(tmp_path, HEADER + "40,0,0,50,5000\n" + row + "\n"))
     assert "Row 2" in str(error.value) and "Unit_Linked_New_Business.csv" in str(error.value)
 
 
-@pytest.mark.parametrize("column", ["Age", "Is_Female", "Premium", "MV"])
+@pytest.mark.parametrize("column", ["Age", "Is_Female", "Is_Guaranteed", "Premium", "MV"])
 def test_missing_column_is_rejected(tmp_path: Path, column: str) -> None:
     header = ",".join(name for name in HEADER.strip().split(",") if name != column)
 
@@ -135,7 +140,8 @@ def test_create_new_policies() -> None:
 
     assert policies == [
         UnitLinkedPolicy(501, date(1987, 3, 30), False, False, 50.0, 5000.0, 0.0),
-        UnitLinkedPolicy(502, date(1967, 3, 30), True, False, 0.0, 2500.0, 0.0),
+        # Its guarantee opens at the market value
+        UnitLinkedPolicy(502, date(1967, 3, 30), True, True, 0.0, 2500.0, 2500.0),
     ]
 
 
@@ -147,7 +153,7 @@ def test_empty_profile_creates_no_policies() -> None:
 def test_age_is_right_on_joining_and_on_every_anniversary() -> None:
     for joining_year in range(2027, 2057):
         joining_date = date(joining_year, 9, 30)
-        profile = [NewBusinessPolicy(age, False, 50.0, 5000.0) for age in range(0, 121)]
+        profile = [NewBusinessPolicy(age, False, False, 50.0, 5000.0) for age in range(0, 121)]
         for row, policy in zip(profile, create_new_policies(profile, joining_date, first_policy_id=1)):
             for years in (0, 1, 2, 3, 4, 30):
                 assert policy.age_at(joining_date + relativedelta(years=years)) == row.age + years
@@ -163,7 +169,7 @@ def test_initial_premium_covers_the_opening_value_and_the_entry_fee() -> None:
 
 
 def test_policies_without_an_opening_value_pay_no_initial_premium() -> None:
-    policies = create_new_policies([NewBusinessPolicy(40, False, 50.0, 0.0)], JOINING_DATE, first_policy_id=1)
+    policies = create_new_policies([NewBusinessPolicy(40, False, False, 50.0, 0.0)], JOINING_DATE, first_policy_id=1)
 
     assert new_business_premium(policies, _fund(1.0)) == (0.0, 0.0)
 
@@ -197,7 +203,7 @@ def test_add_new_policies_puts_them_below_the_policies_in_force() -> None:
     # Worth nothing before they joined
     assert added.mv[before].tolist() == [1000.0, 0.0, 0.0]
     assert added.mv[JOINING_DATE].tolist() == [1000.0, 5000.0, 2500.0]
-    assert added.gv[JOINING_DATE].tolist() == [900.0, 0.0, 0.0]
+    assert added.gv[JOINING_DATE].tolist() == [900.0, 0.0, 2500.0]
     assert added.premium[JOINING_DATE].tolist() == [100.0, 50.0, 0.0]
     # The caller's own tables are left as they were
     assert tables.mv.index.tolist() == [7]
