@@ -23,7 +23,9 @@ from osem.ManagerClass import (
     decisions_to_frame,
     manager_limits,
 )
+from osem.ScenarioClass import ALL_SCENARIOS, NORMAL_RUN, Scenario, ScenarioYear, scenario_to_frame
 from osem.SectorClass import Sector, sector_column
+from osem.SettingsClasses import Settings
 from osem.LiabilityClasses import NewBusinessCashFlow
 from osem.UnitLinkedClasses import (
     NewBusinessPolicy,
@@ -47,6 +49,7 @@ from osem.ImportData import (
     get_new_government_bonds,
     get_manager_settings,
     get_manager_decisions,
+    get_scenarios,
     get_liability,
     get_cashflow_new_business,
     get_unit_linked_policies,
@@ -73,6 +76,9 @@ from osem.MainLoop import (
     find_terminated_positions,
     liquidate_positions,
     grow_prices,
+    set_price_change,
+    scale_dividends,
+    change_spreads,
     trade,
     Holdings,
     portfolio_market_value,
@@ -81,6 +87,7 @@ from osem.MainLoop import (
     remaining_liability_payments,
     discounted_liability_payments,
     portfolio_total_return,
+    AssetsExhaustedError,
     assets_exhausted,
     PolicyTables,
     add_new_policies,
@@ -88,7 +95,8 @@ from osem.MainLoop import (
     process_unit_linked_period,
     record_policy_history,
 )
-from osem.ReportClass import create_report
+from osem.ComparisonClass import create_comparison, run_folder
+from osem.ReportClass import ALLOCATION_BANDS_FILE, POLICY_HISTORY_FILE, REPORT_FILE, create_report
 from osem.logging_utils import get_file_logger, set_log_level
 
 # Named explicitly: run as `python -m osem.main`, __name__ is "__main__", which is outside the osem
@@ -135,11 +143,13 @@ def save_results(
     summary_df: pd.DataFrame,
     issued_bonds: List[Union[CorpBond, GovBond]],
     manager_decisions: List[Tuple[ManagerDecision, AssetMix]],
+    scenario: Optional[Scenario],
 ) -> None:
     """
     Save the files that hold a run up to the date it has reached, also when it has to stop before
-    the end: Results.csv, New_Bonds.csv and Manager_Decisions.csv. The last two are only a header
-    if there is nothing to list, so that the list of an earlier run is never left in the folder.
+    the end: Results.csv, New_Bonds.csv, Manager_Decisions.csv and Scenario.csv. The last three are
+    only a header if there is nothing to list, so that the list of an earlier run is never left in
+    the folder.
 
     Parameters
     ----------
@@ -151,6 +161,8 @@ def save_results(
         Every newly issued bond as it was bought
     manager_decisions: List[Tuple[ManagerDecision, AssetMix]]
         Every decision of the manager with the mix that was used
+    scenario: Optional[Scenario]
+        The scenario of the run, or None for the normal run
 
     Returns
     -------
@@ -162,20 +174,30 @@ def save_results(
     decisions_to_frame(manager_decisions).to_csv(
         os.path.join(output_path, "Manager_Decisions.csv"), index=False, encoding="utf-8-sig"
     )
+    scenario_to_frame(scenario).to_csv(
+        os.path.join(output_path, "Scenario.csv"), index=False, encoding="utf-8-sig"
+    )
 
 
-def main() -> None:
+def run_model(
+    conf: Configuration,
+    settings: Settings,
+    dates_of_interest: pd.Series,
+    scenario: Optional[Scenario],
+    output_path: str,
+) -> None:
     """
-    Run the asset-liability model from the current working directory and save the results.
+    Run the asset-liability model once and save the results. Reads the input files again on every
+    call, so that a run never depends on the one before it.
 
-    Reads ALM.ini from the current working directory and the input files it and
-    Input/Parameters.csv point to. Then calibrates the risk free curve and the bond z-spreads at
-    the modelling date. For each projection date, the main loop:
+    Calibrates the risk free curve and the bond z-spreads at the modelling date. For each
+    projection date, the main loop:
 
     1. Carries forward units and cash from the previous date
     2. Credits expired asset cash flows to the bank account. In cashflow mode, also debits expired
        liabilities, and adds the premium and takes out the payment of new business
-    3. Grows equity prices and index levels, reprices bonds and calculates the period total return
+    3. Grows equity prices and index levels, or changes them as the scenario says for this year,
+       reprices bonds and calculates the period total return
     4. In unit_linked mode, processes the policies in force and then adds the policies of the new
        business file, which are sold on every projection date
     5. Closes matured bonds, then trades proportionally to drive the bank account toward zero.
@@ -186,14 +208,23 @@ def main() -> None:
        this date, or a file with decisions. Where bonds have to be bought and the new bond files
        have their terms, it buys newly issued bonds
 
-    Results are written to Results.csv in the output folder set in ALM.ini, along with
-    New_Bonds.csv (the newly issued bonds that were bought), Allocation_Bands.csv (the bands the
-    run used), Manager_Decisions.csv (what the manager decided), UL_Policy_History.csv in
-    unit_linked mode and the Report.html run report.
+    Results are written to Results.csv in the output folder, along with New_Bonds.csv (the newly
+    issued bonds that were bought), Allocation_Bands.csv (the bands the run used),
+    Manager_Decisions.csv (what the manager decided), Scenario.csv (the bad or good years of the
+    run), UL_Policy_History.csv in unit_linked mode and the Report.html run report.
 
     Parameters
     ----------
-    None
+    conf: Configuration
+        The names of the input files
+    settings: Settings
+        The run parameters
+    dates_of_interest: pd.Series
+        Every projection date, the first one first
+    scenario: Optional[Scenario]
+        The bad and good years of the markets, or None for a normal run
+    output_path: str
+        The folder for the results. It must exist
 
     Returns
     -------
@@ -201,37 +232,18 @@ def main() -> None:
 
     Raises
     ------
-    ValueError
-        If there are more projection dates than projected curve years
     ImportError
         If an LLM is the manager and the anthropic package is not installed or too old
     ManagerCallError
         If an LLM is the manager and no Anthropic account is set up
-    RuntimeError
+    AssetsExhaustedError
         If the assets run out: every position is sold and the bank account is still overdrawn.
-        Results.csv, New_Bonds.csv and Manager_Decisions.csv then hold the periods up to that
-        date, and the other files are not written. Also if an LLM is the manager and a call
-        fails. The three files then hold the periods before that date
+        Results.csv, New_Bonds.csv, Manager_Decisions.csv and Scenario.csv then hold the periods up
+        to that date, and the other files are not written
+    RuntimeError
+        If an LLM is the manager and a call fails. The four files then hold the periods before
+        that date
     """
-    #logging.basicConfig(filename="ALM.log", level=logging.DEBUG)
-
-    ####### PREPARATION OF ENVIRONMENT #######
-    base_folder = os.getcwd()  # Get current working directory
-    conf: Configuration
-    conf = get_configuration(os.path.join(base_folder, "ALM.ini"), os)
-    # Switches tracing on or off
-    tracer.enabled = conf.trace_enabled
-    # set the logging level
-    logging_level: int = get_logging_level(conf.logging_level)
-    logging.basicConfig(
-            format="%(levelname)s:%(name)s:(%(asctime)s):%(message)s (Line: %(lineno)d [%(filename)s])",
-            # Only for other packages. The anthropic package writes many DEBUG lines for each call
-            level=max(logging_level, logging.INFO),
-        )
-    set_log_level(logging_level)  # Every module's log file, and the console
-    logger.info("Configuration loaded")
-
-    parameters_file = conf.input_parameters
     cash_portfolio_file = conf.input_cash_portfolio
     equity_portfolio_file = conf.input_equity_portfolio
     liability_cashflow_file = conf.input_liability_cashflow
@@ -241,10 +253,6 @@ def main() -> None:
     allocation_bands_file = conf.input_allocation_bands
     new_corporate_bonds_file = conf.input_new_corporate_bonds
     new_government_bonds_file = conf.input_new_government_bonds
-
-    # Import run parameters
-    logger.info("Importing run parameters")
-    settings = get_settings(parameters_file)
     use_unit_linked = settings.liability_mode == "unit_linked"
 
     # Import risk free rate curve
@@ -269,6 +277,12 @@ def main() -> None:
     curves.project_forward_rate(settings.n_proj_years+1)
     logger.info("Calculate calibration parameter alpha")
     curves.calibrate_projected(settings.n_proj_years+1, 0.05, 0.5, 1000)
+    # Here and not in the main loop, in which the curves are never changed
+    for proj_year, projection_date in enumerate(dates_of_interest.tolist(), start=1):
+        year = scenario.years.get(projection_date) if scenario is not None else None
+        if year is not None and year.interest_rate is not None:
+            logger.info(f"Change the yields by {year.interest_rate} from {projection_date} on")
+            curves.change_yields(proj_year, year.interest_rate)
  
     logger.info("Import cash portfolio")
     cash = get_cash(cash_portfolio_file)
@@ -504,16 +518,6 @@ def main() -> None:
 
     summary_df = pd.DataFrame(data = ini_out, index=[settings.modelling_date]) 
 
-    # -------- GENERATE VECTOR OF NEXT PERIODS -------
-    logger.info("Generate vector of future modelling periods")
-    dates_of_interest: pd.Series = set_dates_of_interest(modelling_date = settings.modelling_date, end_date = settings.end_date)
-    # Projection date k is priced on the projected curve for year k; curves exist for years 0..n_proj_years
-    if len(dates_of_interest) > settings.n_proj_years:
-        raise ValueError(
-            f"{len(dates_of_interest)} projection dates but curves are only projected for "
-            f"{settings.n_proj_years} years"
-        )
-
     # Asks an LLM for a decision, if manager_mode is "llm"
     ask_manager: Optional[Callable[[ManagerSummary], ManagerDecision]] = None
     if settings.manager_mode == "llm":
@@ -582,6 +586,21 @@ def main() -> None:
         logger.info("Calculate the fraction of time to move forward")
         time_frac = (current_date - previous_date).days / 365.25
 
+        # What the scenario changes in this period; nothing in a normal year
+        changes = ScenarioYear()
+        if scenario is not None:
+            changes = scenario.years.get(current_date, changes)
+        if changes.equity is not None:
+            logger.info("Adjust the dividends to the price change of the scenario")
+            div_df = scale_dividends(
+                dividends=div_df,
+                price_change=changes.equity,
+                growth_rate=eq_growth_df[settings.modelling_date],
+                previous_date=previous_date,
+                current_date=current_date,
+                time_frac=time_frac,
+            )
+
         # -------- WHICH ASSET/LIABILITY FLOWS EXIRED IN THIS PERIOD AND ADD TO BANK ACCOUNT --------
         # The flows of equities, bonds and indices before those of this period are removed below
         asset_cash_flows = [[div_df], [cpn_df, not_df], []]
@@ -623,22 +642,33 @@ def main() -> None:
 
         # ------- CALCULATE GROWTH OF ASSET VALUE IN THIS PERIOD --------
         logger.info("Calculate market value of portfolio after stock growth")
-        eq_price_df = grow_prices(
-            price=eq_price_df,
-            growth_rate=eq_growth_df[settings.modelling_date],
-            previous_date=previous_date,
-            current_date=current_date,
-            time_frac=time_frac,
-        )
+        if changes.equity is None:
+            eq_price_df = grow_prices(
+                price=eq_price_df,
+                growth_rate=eq_growth_df[settings.modelling_date],
+                previous_date=previous_date,
+                current_date=current_date,
+                time_frac=time_frac,
+            )
+        else:
+            eq_price_df = set_price_change(eq_price_df, changes.equity, previous_date, current_date)
 
         logger.info("Calculate index levels in new period")
-        ix_price_df = grow_prices(
-            price=ix_price_df,
-            growth_rate=ix_growth_df[settings.modelling_date],
-            previous_date=previous_date,
-            current_date=current_date,
-            time_frac=time_frac,
-        )
+        if changes.total_return_index is None:
+            ix_price_df = grow_prices(
+                price=ix_price_df,
+                growth_rate=ix_growth_df[settings.modelling_date],
+                previous_date=previous_date,
+                current_date=current_date,
+                time_frac=time_frac,
+            )
+        else:
+            ix_price_df = set_price_change(ix_price_df, changes.total_return_index, previous_date, current_date)
+
+        if changes.corporate_spread is not None:
+            logger.info("Change the spreads of the corporate bonds, also of those issued from now on")
+            bd_zspread_df = change_spreads(bd_zspread_df, corp_ids, changes.corporate_spread)
+            new_bond_assumptions = new_bond_assumptions.with_corporate_spread_change(changes.corporate_spread)
 
         logger.info("Calculate market value of fixed income portfolio in new period")
         bd_price_df[current_date] = bd_price_df[previous_date]
@@ -840,7 +870,7 @@ def main() -> None:
                 decision = ask_manager(summary)
             except ManagerCallError as error:
                 # Keep the periods before this one, and the decisions that were already paid for
-                save_results(conf.output_path, summary_df.drop(index=[current_date]), issued_bonds, manager_decisions)
+                save_results(output_path, summary_df.drop(index=[current_date]), issued_bonds, manager_decisions, scenario)
                 logger.error(f"The manager gave no decision on {current_date}; the run stops")
                 raise RuntimeError(
                     f"The manager gave no decision on {current_date}. {error}. Results.csv and "
@@ -959,9 +989,9 @@ def main() -> None:
         end_cash = float(bank_account[current_date].iloc[0])
         if assets_exhausted(market_value=prev_mkt_value, cash=end_cash):
             # Keep the periods run so far, so the path to the shortfall can be traced
-            save_results(conf.output_path, summary_df, issued_bonds, manager_decisions)
+            save_results(output_path, summary_df, issued_bonds, manager_decisions, scenario)
             logger.error(f"The assets ran out on {current_date}; Results.csv holds the periods up to then")
-            raise RuntimeError(
+            raise AssetsExhaustedError(
                 f"The assets ran out on {current_date}: every position was sold to pay this period's "
                 f"outflows and the bank account is still {end_cash:,.2f}. The model cannot continue "
                 f"without assets. Check that the assets at the modelling date cover the liabilities "
@@ -971,19 +1001,136 @@ def main() -> None:
         proj_period+=1
 
     logger.info("Main loop finished, saving results")
-    save_results(conf.output_path, summary_df, issued_bonds, manager_decisions)
+    save_results(output_path, summary_df, issued_bonds, manager_decisions, scenario)
     # The bands the run used, for the report's breach check
-    bands.to_frame().to_csv(os.path.join(conf.output_path, "Allocation_Bands.csv"), index=False)
+    bands.to_frame().to_csv(os.path.join(output_path, "Allocation_Bands.csv"), index=False)
     if use_unit_linked:
         # Listed so that the file keeps its header even when there are no policies
         pd.DataFrame(
             policy_history,
             columns=["Date", "Policy_ID", "Is_Guaranteed", "Closing_MV", "Exit_Type", "Amount_Paid", "Guarantee_Paid"],
-        ).to_csv(os.path.join(conf.output_path, "UL_Policy_History.csv"), index=False)
+        ).to_csv(os.path.join(output_path, "UL_Policy_History.csv"), index=False)
     # After the csv files are saved, so a problem with the report cannot lose the results
     logger.info("Create run report")
-    create_report(conf.output_path)
+    create_report(output_path)
     logger.info("Run completed")
+
+
+def run_all_scenarios(
+    conf: Configuration, settings: Settings, dates_of_interest: pd.Series, scenarios: Dict[str, Scenario]
+) -> None:
+    """
+    Run the model without a scenario and then once for every scenario, and compare the runs. The
+    normal run is saved in the output folder, like any other run, and each scenario in its own
+    folder below it. A run whose assets run out does not stop the others.
+
+    Parameters
+    ----------
+    conf: Configuration
+        The names of the input files and the output folder
+    settings: Settings
+        The run parameters
+    dates_of_interest: pd.Series
+        Every projection date, the first one first
+    scenarios: Dict[str, Scenario]
+        The scenarios by name
+
+    Returns
+    -------
+    None
+    """
+    scenario: Optional[Scenario]
+    for scenario in (None, *scenarios.values()):
+        name = scenario.name if scenario is not None else NORMAL_RUN
+        logger.info(f"Start the run of scenario {name}")
+        output_path = run_folder(conf.output_path, name)
+        output_path.mkdir(parents=True, exist_ok=True)
+        # A run that stops early does not write these, and the comparison would show the old ones
+        for file_name in (REPORT_FILE, ALLOCATION_BANDS_FILE, POLICY_HISTORY_FILE):
+            (output_path / file_name).unlink(missing_ok=True)
+        try:
+            run_model(conf, settings, dates_of_interest, scenario, str(output_path))
+        except AssetsExhaustedError:
+            logger.warning(f"Scenario {name} ends early, because its assets ran out. The other runs go on")
+    logger.info("Compare the scenarios")
+    create_comparison(conf.output_path, list(scenarios.values()))
+
+
+def main() -> None:
+    """
+    Run the asset-liability model from the current working directory and save the results.
+
+    Reads ALM.ini from the current working directory and the input files it and
+    Input/Parameters.csv point to. Runs the model once, with the scenario that Input/Parameters.csv
+    names, or once for every scenario.
+
+    Parameters
+    ----------
+    None
+
+    Returns
+    -------
+    None
+
+    Raises
+    ------
+    ValueError
+        If there are more projection dates than projected curve years, or the scenario of the run is
+        not in the scenario file
+    ImportError, ManagerCallError, RuntimeError
+        If the run cannot start or has to stop early, see run_model
+    """
+    #logging.basicConfig(filename="ALM.log", level=logging.DEBUG)
+
+    ####### PREPARATION OF ENVIRONMENT #######
+    base_folder = os.getcwd()  # Get current working directory
+    conf: Configuration
+    conf = get_configuration(os.path.join(base_folder, "ALM.ini"), os)
+    # Switches tracing on or off
+    tracer.enabled = conf.trace_enabled
+    # set the logging level
+    logging_level: int = get_logging_level(conf.logging_level)
+    logging.basicConfig(
+            format="%(levelname)s:%(name)s:(%(asctime)s):%(message)s (Line: %(lineno)d [%(filename)s])",
+            # Only for other packages. The anthropic package writes many DEBUG lines for each call
+            level=max(logging_level, logging.INFO),
+        )
+    set_log_level(logging_level)  # Every module's log file, and the console
+    logger.info("Configuration loaded")
+
+    # Import run parameters
+    logger.info("Importing run parameters")
+    settings = get_settings(conf.input_parameters)
+
+    # -------- GENERATE VECTOR OF NEXT PERIODS -------
+    logger.info("Generate vector of future modelling periods")
+    dates_of_interest: pd.Series = set_dates_of_interest(modelling_date = settings.modelling_date, end_date = settings.end_date)
+    # Projection date k is priced on the projected curve for year k; curves exist for years 0..n_proj_years
+    if len(dates_of_interest) > settings.n_proj_years:
+        raise ValueError(
+            f"{len(dates_of_interest)} projection dates but curves are only projected for "
+            f"{settings.n_proj_years} years"
+        )
+
+    # Read also for the normal run, so that a mistake in the file never waits until it is used
+    logger.info("Import the scenarios")
+    scenarios = get_scenarios(conf.input_scenarios, dates_of_interest.tolist())
+    scenario: Optional[Scenario] = None
+    if settings.scenario == ALL_SCENARIOS:
+        if not scenarios:
+            raise ValueError(f"scenario is {ALL_SCENARIOS!r}, but {conf.input_scenarios} has no scenarios")
+        run_all_scenarios(conf, settings, dates_of_interest, scenarios)
+        return
+    if settings.scenario != NORMAL_RUN:
+        if settings.scenario not in scenarios:
+            raise ValueError(
+                f"scenario must be {NORMAL_RUN!r}, {ALL_SCENARIOS!r} or a scenario in {conf.input_scenarios} "
+                f"({', '.join(scenarios) or 'which has none'}), not {settings.scenario!r}"
+            )
+        scenario = scenarios[settings.scenario]
+        logger.info(f"Scenario {scenario.name}: {scenario.description()}")
+
+    run_model(conf, settings, dates_of_interest, scenario, conf.output_path)
 
 if __name__ == "__main__":
     main()

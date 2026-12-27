@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -7,9 +7,10 @@ import numpy as np
 import pandas as pd
 
 from osem.AllocationClasses import AllocationBand, AllocationBands, AssetClass
-from osem.ImportData import get_allocation_bands
+from osem.ImportData import get_allocation_bands, get_scenarios
 from osem.MainLoop import BAND_TOLERANCE
 from osem.ManagerClass import used_weight_column
+from osem.ScenarioClass import Scenario
 from osem.SectorClass import Sector, sector_column
 from osem.logging_utils import get_file_logger
 
@@ -19,6 +20,7 @@ RESULTS_FILE = "Results.csv"
 POLICY_HISTORY_FILE = "UL_Policy_History.csv"
 ALLOCATION_BANDS_FILE = "Allocation_Bands.csv"
 MANAGER_DECISIONS_FILE = "Manager_Decisions.csv"
+SCENARIO_FILE = "Scenario.csv"
 REPORT_FILE = "Report.html"
 TEMPLATE_FILE = "report_template.html"
 CHART_LIBRARY_FILE = "chart.umd.js"
@@ -630,7 +632,11 @@ def reconcile_results(results: pd.DataFrame, history: pd.DataFrame, bands: Alloc
 
 
 def build_report_data(
-    results: pd.DataFrame, history: pd.DataFrame, bands: AllocationBands, decisions: Optional[pd.DataFrame] = None
+    results: pd.DataFrame,
+    history: pd.DataFrame,
+    bands: AllocationBands,
+    decisions: Optional[pd.DataFrame] = None,
+    scenario: Optional[Scenario] = None,
 ) -> Dict[str, Any]:
     """
     Arrange the saved results into the structure that the report page draws from.
@@ -645,6 +651,8 @@ def build_report_data(
         The allocation bands of the run, from Allocation_Bands.csv; empty if none were set
     decisions: Optional[pd.DataFrame]
         The contents of Manager_Decisions.csv. No rows, or None, if no manager decided in the run
+    scenario: Optional[Scenario]
+        The scenario in Scenario.csv, or None for the normal run
 
     Returns
     -------
@@ -668,8 +676,9 @@ def build_report_data(
 
     data: Dict[str, Any] = {
         "mode": "unit_linked" if unit_linked else "cashflow",
+        "scenario": f"{scenario.name}: {scenario.description()}" if scenario is not None else None,
         "dates": results.index.tolist(),
-        "years": [int(str(date)[:4]) for date in results.index.tolist()],
+        "years": [int(str(day)[:4]) for day in results.index.tolist()],
         "opening_assets": round(float(total.iloc[0]), 2),
         "closing_assets": round(float(total.iloc[-1]), 2),
         "paid_out": round(-sum(payouts.tolist()), 2),
@@ -712,15 +721,17 @@ def build_report_data(
     return data
 
 
-def render_report(data: Dict[str, Any]) -> str:
+def render_report(data: Dict[str, Any], template_file: str = TEMPLATE_FILE) -> str:
     """
-    Fill the report template with the data and the chart library, so that the page is a single file
+    Fill the template of a page with the data and the chart library, so that the page is a single file
     that opens without an internet connection.
 
     Parameters
     ----------
     data: Dict[str, Any]
-        The output of build_report_data
+        The output of build_report_data, or what another template needs
+    template_file: str
+        The name of the template in the osem package
 
     Returns
     -------
@@ -728,7 +739,7 @@ def render_report(data: Dict[str, Any]) -> str:
         The complete HTML page
     """
     package_folder = Path(__file__).parent
-    template = (package_folder / TEMPLATE_FILE).read_text(encoding="utf-8")
+    template = (package_folder / template_file).read_text(encoding="utf-8")
     chart_library = (package_folder / CHART_LIBRARY_FILE).read_text(encoding="utf-8")
     # allow_nan=False rejects a stray NaN, which would otherwise make the page's script invalid.
     # Escaping "</" stops any text in the data from closing the script block early.
@@ -744,8 +755,8 @@ def create_report(output_path: str) -> Path:
     Parameters
     ----------
     output_path: str
-        The folder that holds Results.csv, Allocation_Bands.csv and Manager_Decisions.csv, and
-        UL_Policy_History.csv for a unit_linked run
+        The folder that holds Results.csv, Allocation_Bands.csv, Manager_Decisions.csv and
+        Scenario.csv, and UL_Policy_History.csv for a unit_linked run
 
     Returns
     -------
@@ -764,7 +775,10 @@ def create_report(output_path: str) -> Path:
     bands = get_allocation_bands(str(output_folder / ALLOCATION_BANDS_FILE))
     # Without keep_default_na=False, a decision without a reason would have the reason "nan"
     decisions = pd.read_csv(output_folder / MANAGER_DECISIONS_FILE, keep_default_na=False)
-    data = build_report_data(results, history, bands, decisions)
+    projection_dates = [date.fromisoformat(day) for day in results.index.tolist()[1:]]
+    # The file has the one scenario of the run, or no rows for the normal run
+    scenarios = list(get_scenarios(str(output_folder / SCENARIO_FILE), projection_dates).values())
+    data = build_report_data(results, history, bands, decisions, scenarios[0] if scenarios else None)
     for band in data["bands"]:
         if band["breach_years"]:
             logger.warning("Allocation band on %s breached in %s", band["name"], ", ".join(map(str, band["breach_years"])))

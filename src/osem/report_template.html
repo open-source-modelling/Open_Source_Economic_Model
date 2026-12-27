@@ -86,6 +86,7 @@ th:first-child, td:first-child { text-align: left; }
 <main>
 <h1>OSEM run report</h1>
 <p class="sub" id="subtitle"></p>
+<p class="sub" id="scenario" hidden></p>
 <p class="status" id="status"></p>
 <div class="banner" id="banner" role="alert" hidden></div>
 
@@ -400,6 +401,10 @@ function yearTable() {
 }
 
 el('subtitle').textContent = (UNIT_LINKED ? 'Unit-linked' : 'Fixed cash-flow') + ' run, ' + D.years[0] + ' to ' + D.years[LAST];
+if (D.scenario) {
+  el('scenario').hidden = false;
+  el('scenario').textContent = 'Scenario ' + D.scenario;
+}
 el('opening').textContent = fmt(D.opening_assets);
 el('closing').textContent = fmt(D.closing_assets);
 el('paid-label').textContent = UNIT_LINKED ? 'Paid to policyholders' : 'Liabilities paid';

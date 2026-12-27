@@ -107,9 +107,11 @@ def test_get_settings_liability_mode_present(tmp_path: Path) -> None:
         "liability_mode,unit_linked\n"
         "random_seed,7\n"
         "manager_mode,replay\n"
+        "scenario, Equity crash \n"
     )
     settings = get_settings(str(params_file))
     assert settings.liability_mode == "unit_linked"
     assert settings.random_seed == 7
     assert settings.manager_mode == "replay"
+    assert settings.scenario == "Equity crash"
 

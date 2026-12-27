@@ -20,6 +20,7 @@ class Configuration:
     input_manager_settings: str
     input_manager_character: str
     input_manager_decisions: str
+    input_scenarios: str
     input_param_no_VA: str
     input_spread: str
     input_parameters: str
@@ -52,6 +53,7 @@ class Configuration:
         self.input_manager_settings: str = ""
         self.input_manager_character: str = ""
         self.input_manager_decisions: str = ""
+        self.input_scenarios: str = ""
         self.input_param_no_VA: str = ""
         self.input_spread: str = ""
         self.input_parameters: str = ""

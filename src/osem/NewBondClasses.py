@@ -76,7 +76,8 @@ class NewBondAssumptions:
     """
     What the model assumes about newly issued bonds, taken from the bonds held at the modelling
     date (see derive_new_bond_assumptions). Corporate and government bonds are kept apart. The
-    spreads stay the same for the whole run, as the calibrated z-spreads of the existing bonds do.
+    spreads stay the same for the whole run, as the calibrated z-spreads of the existing bonds do,
+    unless a scenario changes both.
 
     Parameters
     ----------
@@ -114,6 +115,24 @@ class NewBondAssumptions:
         if self.government_spread is not None:
             shares[(AssetClass.GOVERNMENT_BOND, Sector.GOVERNMENT)] = 1.0
         return shares
+
+    def with_corporate_spread_change(self, change: float) -> "NewBondAssumptions":
+        """
+        Change the spread of new corporate bonds in every sector, as a scenario does.
+
+        Parameters
+        ----------
+        self: NewBondAssumptions
+        change: float
+            The change of the spreads as a decimal. Ex. change = 0.02 for two percentage points more
+
+        Returns
+        -------
+        NewBondAssumptions
+            The assumptions from then on. The ones that the method is called on stay the same.
+        """
+        spreads = {sector: spread + change for sector, spread in self.corporate_spreads.items()}
+        return replace(self, corporate_spreads=spreads)
 
     def average_corporate_spread(self) -> Optional[float]:
         """

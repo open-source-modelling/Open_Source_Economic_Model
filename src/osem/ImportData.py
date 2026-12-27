@@ -2,7 +2,7 @@ import os
 import pandas as pd
 import csv
 import configparser
-from typing import Any, Dict, Iterator, List, Optional, Sequence
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set
 from datetime import date, datetime
 from osem.AllocationClasses import AllocationBand, AllocationBands, AllocationGroup, AssetClass
 from osem.CashClass import Cash
@@ -17,7 +17,11 @@ from osem.NewBondClasses import NewCorporateBondTerms, NewGovernmentBondTerms
 from osem.LiabilityClasses import Liability, NewBusinessCashFlow
 from osem.ManagerClass import ManagerDecision, ManagerSettings
 from osem.ConfigurationClass import Configuration
+from osem.ScenarioClass import SCENARIO_COLUMNS, Scenario, ScenarioYear
 from osem.UnitLinkedClasses import NewBusinessPolicy, UnitLinkedPolicy, UnitLinkedFund
+from osem.logging_utils import get_file_logger
+
+logger = get_file_logger(__name__, "ALM.log")
 
 
 def get_configuration(ini_file: str, op_sys: Any = os, config_parser: Optional[configparser.ConfigParser] = None) -> Configuration:
@@ -88,6 +92,7 @@ def get_configuration(ini_file: str, op_sys: Any = os, config_parser: Optional[c
         configuration.input_manager_settings = op_sys.path.join(input_path, inp["manager_settings"])
         configuration.input_manager_character = op_sys.path.join(input_path, inp["manager_character"])
         configuration.input_manager_decisions = op_sys.path.join(input_path, inp["manager_decisions"])
+        configuration.input_scenarios = op_sys.path.join(input_path, inp["scenarios"])
         configuration.input_cash_portfolio = op_sys.path.join(input_path, inp["cash"])
         configuration.input_equity_portfolio = op_sys.path.join(input_path, inp["equities"])
         configuration.input_param_no_VA = op_sys.path.join(input_path, inp["param_no_VA"])
@@ -704,6 +709,79 @@ def get_manager_decisions(filename: str, decision_dates: Sequence[date]) -> Dict
     return decisions
 
 
+def get_scenarios(filename: str, projection_dates: Sequence[date]) -> Dict[str, Scenario]:
+    """
+    Load the scenarios. Each row is one year of one scenario, in the columns Scenario (its name),
+    Date (dd/mm/yyyy, the projection date on which the year ends), Equity and Total_Return_Index
+    (how much the prices change in that year, instead of their usual growth: -0.3 means that they
+    fall by 30%), Interest_Rate and Corporate_Spread (how much the risk-free yields and the spreads
+    of corporate bonds change, for the rest of the run: 0.01 means one percentage point). An empty
+    cell means that nothing unusual happens. A file with only the header row has no scenarios.
+
+    A row for a date after the last projection date is left out with a warning, so that a shorter
+    run can use the same file.
+
+    Parameters
+    ----------
+    filename: string
+        Relative path to the file with the scenarios
+    projection_dates: Sequence[date]
+        Every projection date of the run, the first one first
+
+    Returns
+    -------
+    Dict[str, Scenario]
+        The scenarios by name, in the order of the file
+
+    Raises
+    ------
+    ValueError
+        If a column is missing, a date or a change cannot be read or is not allowed, a scenario has
+        no name or two rows for a date, a date up to the last projection date is not one itself, or
+        the changes of the interest rates or the spreads in a scenario add up to too much
+    """
+    # What happens in each scenario by date, also in a scenario of which no row is kept
+    years_by_name: Dict[str, Dict[date, ScenarioYear]] = {}
+    dates_read: Dict[str, Set[date]] = {}
+    with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
+        reader = csv.DictReader(csv_file)
+        check_columns(reader.fieldnames, ["Scenario", "Date", *SCENARIO_COLUMNS], filename)
+        for row_number, row in enumerate(reader, start=1):
+            try:
+                name = (row["Scenario"] or "").strip()
+                Scenario(name)  # Raises if the name is not allowed
+                years = years_by_name.setdefault(name, {})
+                spelling = next(other for other in years_by_name if other.lower() == name.lower())
+                if spelling != name:  # Windows would save both in the same folder
+                    raise ValueError(f"The scenario {name} is spelled {spelling} in an earlier row")
+                year_end = datetime.strptime((row["Date"] or "").strip(), "%d/%m/%Y").date()
+                changes = {
+                    field: float(row[column]) if (row[column] or "").strip() else None
+                    for column, field in SCENARIO_COLUMNS.items()
+                }
+                year = ScenarioYear(**changes)
+                if year_end in dates_read.setdefault(name, set()):
+                    raise ValueError(f"{name} already has a row for {year_end:%d/%m/%Y}")
+                dates_read[name].add(year_end)
+                if year_end in projection_dates:
+                    years[year_end] = year
+                elif projection_dates and year_end < projection_dates[-1]:
+                    raise ValueError(
+                        f"{year_end:%d/%m/%Y} is not a projection date. The first one is "
+                        f"{projection_dates[0]:%d/%m/%Y}, and the others follow a year apart"
+                    )
+                else:
+                    logger.warning(
+                        f"Row {row_number} of {filename} is left out: {year_end:%d/%m/%Y} is after the end of the run"
+                    )
+            except ValueError as error:
+                raise ValueError(f"Row {row_number} of {filename}: {error}") from None
+    try:
+        return {name: Scenario(name, years) for name, years in years_by_name.items()}
+    except ValueError as error:
+        raise ValueError(f"{filename}: {error}") from None
+
+
 def get_equity_share(filename: str) -> Iterator[EquityShare]:
     """
     Load an equity input file into an EquityShare class generator. Each Asset_ID must be unique.
@@ -876,7 +954,8 @@ def get_settings(filename: str) -> Settings:
                            modelling_date=datetime.strptime(read_dict["Modelling_Date"], '%d/%m/%Y').date(),
                            liability_mode=read_dict["liability_mode"].strip(),
                            random_seed=int(read_dict["random_seed"]),
-                           manager_mode=read_dict["manager_mode"].strip())
+                           manager_mode=read_dict["manager_mode"].strip(),
+                           scenario=read_dict["scenario"].strip())
 
         return setting
 

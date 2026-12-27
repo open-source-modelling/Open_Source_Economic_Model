@@ -1,4 +1,6 @@
 import datetime
+from typing import Dict
+
 import numpy as np
 import pandas as pd
 import numpy.typing as npt
@@ -43,6 +45,7 @@ class Curves:
         self.alpha_ini = pd.DataFrame(data=None, columns=["Alpha_year"], dtype="float64")
         self.alpha = pd.DataFrame(data=None, columns=["Alpha_year_0"], dtype="float64")
         self.b = pd.DataFrame(data=None, columns=["Calibration_year_0"])
+        self.yield_changes: Dict[int, float] = {}  # By the projection year from which each change counts
 
     def set_observed_term_structure(self, maturity_vec: npt.NDArray[np.float64], yield_vec: npt.NDArray[np.float64]) -> None:
         """
@@ -210,11 +213,39 @@ class Curves:
             
             self.b[calib_head] = b_calibrated
 
+    def change_yields(self, proj_year: int, change: float) -> None:
+        """
+        Add the same change to the yields of every maturity, on the curve of proj_year and of every
+        later year, as a scenario does. A later change comes on top of an earlier one. The
+        calibration is not touched: retrieve_rates adds the changes to the yields that it returns.
+
+        Parameters
+        ----------
+        proj_year: int
+            The first projection year with the change, 1 or more: the curve at the modelling date
+            is observed in the market. Ex. proj_year = 5
+        change: float
+            The change of the yields as a decimal. Ex. change = -0.01 for one percentage point less
+
+        Returns
+        -------
+        None
+
+        Raises
+        ------
+        ValueError
+            If proj_year is below 1
+        """
+        if proj_year < 1:
+            raise ValueError("The curve at the modelling date cannot be changed")
+        self.yield_changes[proj_year] = self.yield_changes.get(proj_year, 0.0) + change
+
     def retrieve_rates(self, proj_step: int, target_mat: npt.NDArray[np.float64], type: str, spread: float) -> pd.DataFrame | None:
         """
         Calculate rates for the target maturities from the Smith-Wilson curve calibrated for a
-        projection year. The spread is added to the interpolated or extrapolated yield, before it
-        is converted to a capitalisation or discount factor.
+        projection year. The changes from change_yields up to that year and the spread are added to
+        the interpolated or extrapolated yield, before it is converted to a capitalisation or
+        discount factor.
 
         Parameters
         ----------
@@ -243,7 +274,8 @@ class Curves:
         calib_b = np.asarray(self.b[calibration_name].iloc[: len(self.b[calibration_name]) - proj_step], dtype=np.float64)
         calib_maturities = np.asarray(self.m_obs[maturity_name].iloc[: len(self.m_obs[maturity_name]) - proj_step], dtype=np.float64)
         calib_alpha = self.alpha[alpha_name][0]
-        yield_result = self.sw_extrapolate(target_mat, calib_maturities, calib_b, self.ufr, calib_alpha) + spread
+        yield_change = sum(change for year, change in self.yield_changes.items() if year <= proj_step)
+        yield_result = self.sw_extrapolate(target_mat, calib_maturities, calib_b, self.ufr, calib_alpha) + (spread + yield_change)
 
         if type == "Yield":
             return pd.DataFrame(data=yield_result,index=None, columns=["Yield"])

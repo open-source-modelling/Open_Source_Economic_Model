@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OSEM scenario comparison</title>
+<style>
+:root {
+  --page: #ffffff; --ink: #0b0b0b; --ink-2: #52514e; --ink-3: #6f6d67;
+  --line: rgba(11,11,11,.12); --link: #185fa5; --bad-ink: #a32d2d;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #141413; --ink: #f0efec; --ink-2: #c3c2b7; --ink-3: #9a988f;
+    --line: rgba(255,255,255,.14); --link: #85b7eb; --bad-ink: #f7c1c1;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 900px; margin: 0 auto; padding: 24px 16px 48px; }
+h1 { font-size: 24px; font-weight: 500; margin: 0; }
+h2 { font-size: 17px; font-weight: 500; margin: 28px 0 2px; }
+p { margin: 0; }
+a { color: var(--link); }
+.sub { color: var(--ink-2); }
+.note { color: var(--ink-3); font-size: 13px; margin: 0 0 10px; }
+.num { font-variant-numeric: tabular-nums; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 8px; font-size: 12px; color: var(--ink-2); }
+.legend span { display: flex; align-items: center; gap: 6px; }
+.key { width: 18px; border-top: 2px solid; flex: none; }
+.chart { position: relative; width: 100%; height: 280px; }
+.table-wrap { overflow-x: auto; margin-top: 10px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: top; }
+th { font-weight: 500; color: var(--ink-2); white-space: normal; vertical-align: bottom; }
+th:first-child, td:first-child { text-align: left; }
+#runs th:nth-child(2), #runs td:nth-child(2) { text-align: left; white-space: normal; min-width: 200px; }
+.year { display: block; color: var(--ink-3); font-size: 12px; }
+.out { color: var(--bad-ink); }
+details { margin-top: 10px; }
+summary { cursor: pointer; font-size: 13px; color: var(--ink-2); }
+</style>
+</head>
+<body>
+<main>
+<h1>OSEM scenario comparison</h1>
+<p class="sub" id="subtitle"></p>
+
+<h2>The runs</h2>
+<p class="note" id="runs-note"></p>
+<div class="table-wrap"><table id="runs"></table></div>
+
+<div id="charts"></div>
+</main>
+
+<script>__CHART_LIBRARY__</script>
+<script>
+const D = __REPORT_DATA__;
+
+const darkQuery = matchMedia('(prefers-color-scheme: dark)');
+darkQuery.addEventListener('change', () => location.reload());
+// One colour per scenario, in the order of the file. The order keeps neighbours apart for
+// colour-blind readers, so do not change it without running the palette through a validator
+const COLORS = darkQuery.matches
+  ? { grid: '#2c2c2a', zero: '#6f6d67', tick: '#9a988f', ink: '#f0efec', label: '#c3c2b7',
+      runs: ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'] }
+  : { grid: '#e1e0d9', zero: '#9a988f', tick: '#6f6d67', ink: '#0b0b0b', label: '#52514e',
+      runs: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'] };
+const MINUS = '−';
+const UNIT_LINKED = D.mode === 'unit_linked';
+const SHORTFALL = D.runs[0].shortfall !== null;
+// The normal run and as many scenarios as there are colours
+const DRAWN = D.runs.slice(0, COLORS.runs.length + 1);
+// The names next to the lines only fit for a few of them
+const NAMED_LINES = 4;
+
+const el = id => document.getElementById(id);
+const escapeHtml = text => text.replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const title = run => run === D.runs[0] ? 'Normal run' : run.name;
+const fmt = v => {
+  if (v === null || v === undefined) return '';
+  const r = Math.round(v);
+  return (r < 0 ? MINUS : '') + Math.abs(r).toLocaleString('en-US');
+};
+const short = v => {
+  const a = Math.abs(v), s = v < 0 ? MINUS : '';
+  return a >= 1e6 ? s + (a / 1e6).toFixed(a >= 1e7 ? 0 : 1) + 'M' : a >= 1e3 ? s + Math.round(a / 1e3) + 'k' : s + Math.round(a);
+};
+const lineColor = i => i === 0 ? COLORS.ink : COLORS.runs[i - 1];
+const ranOut = (run, point) => run.exhausted_year !== null && point.dataIndex === run.total.length - 1;
+const table = (head, rows) => '<thead><tr>' + head.map(h => '<th scope="col">' + h + '</th>').join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody>';
+
+el('subtitle').textContent = (UNIT_LINKED ? 'Unit-linked' : 'Fixed cash-flow') + ' runs, ' + D.years[0] + ' to ' + D.years[D.years.length - 1];
+el('runs-note').textContent = UNIT_LINKED
+  ? 'The company account is what the insurer has earned in fees and not spent on guarantees' + (SHORTFALL ? ', less the shortfall: how far the guarantees are above the values of the policies. The lowest and largest amounts are' : '. The lowest amounts are') + ' those after the start of the run.' +
+    (D.has_guarantees && !SHORTFALL ? ' No guarantee is above the value of its policy at the end of any year.' : '')
+  : 'The lowest assets are those after the start of the run.';
+
+const withYear = amount => '<td class="num">' + fmt(amount.value) + (amount.value === 0 ? '' : '<span class="year">' + amount.year + '</span>') + '</td>';
+const head = ['Scenario', 'What happens'];
+if (SHORTFALL) head.push('Largest guarantee shortfall');
+head.push(UNIT_LINKED ? 'Lowest company account' : 'Lowest assets', 'Assets at the end');
+el('runs').innerHTML = table(head, D.runs.map(run => {
+  const name = escapeHtml(title(run));
+  return '<tr><td>' + (run.report ? '<a href="' + escapeHtml(run.report) + '">' + name + '</a>' : name) + '</td>' +
+    '<td>' + escapeHtml(run.description || 'Every year is a normal one') + '</td>' +
+    (SHORTFALL ? withYear(run.largest_shortfall) : '') + withYear(run.lowest) +
+    (run.exhausted_year ? '<td class="out">Run out in ' + run.exhausted_year + '</td>' : '<td class="num">' + fmt(run.closing_assets) + '</td>') + '</tr>';
+}));
+
+// Writes the name of each run at the end of its line, moved apart where the lines end close together
+const lineNames = {
+  id: 'lineNames',
+  afterDatasetsDraw(chart) {
+    if (!chart.options.layout.padding.right) return;
+    const g = chart.ctx, area = chart.chartArea;
+    const labels = chart.data.datasets.map((dataset, i) => {
+      const points = chart.getDatasetMeta(i).data, last = points[dataset.data.length - 1];
+      return { text: dataset.label, x: last.x + 8, y: last.y };
+    }).sort((a, b) => a.y - b.y);
+    labels.forEach((label, i) => { if (i) label.y = Math.max(label.y, labels[i - 1].y + 14); });
+    let limit = area.bottom;
+    labels.slice().reverse().forEach(label => { label.y = Math.min(label.y, limit); limit = label.y - 14; });
+    g.save(); g.fillStyle = COLORS.label; g.font = '12px system-ui, sans-serif'; g.textBaseline = 'middle';
+    labels.forEach(label => {
+      let text = label.text;
+      while (text.length > 1 && g.measureText(text).width > chart.width - label.x) text = text.slice(0, -2).trimEnd() + '…';
+      g.fillText(text, label.x, label.y);
+    });
+    g.restore();
+  }
+};
+
+function addChart(key, heading, note) {
+  const id = 'chart-' + key;
+  const hidden = D.runs.length - DRAWN.length;
+  const crosses = DRAWN.some(run => run.exhausted_year) ? ' A cross marks the year in which the assets ran out.' : '';
+  const extra = hidden ? ' The chart shows the first ' + (DRAWN.length - 1) + ' scenarios; the tables have all of them.' : '';
+  const section = document.createElement('section');
+  section.innerHTML = '<h2>' + heading + '</h2><p class="note">' + note + crosses + extra + '</p>' +
+    '<div class="legend">' + DRAWN.map((run, i) => '<span><span class="key" style="border-color:' + lineColor(i) + (i ? '' : ';border-top-style:dashed') + '"></span>' + escapeHtml(title(run)) + '</span>').join('') + '</div>' +
+    '<div class="chart"><canvas id="' + id + '" role="img" aria-label="Line chart: ' + heading.toLowerCase() + ', one line for each run">The numbers are in the table below.</canvas></div>' +
+    '<details><summary>Yearly numbers</summary><div class="table-wrap"><table class="num">' +
+    table(['Year', ...D.runs.map(run => escapeHtml(title(run)))], D.years.map((year, y) => '<tr><td>' + year + '</td>' + D.runs.map(run => '<td>' + fmt(run[key][y]) + '</td>').join('') + '</tr>')) +
+    '</table></div></details>';
+  el('charts').append(section);
+
+  const named = DRAWN.length <= NAMED_LINES && section.clientWidth >= 560;
+  new Chart(el(id), {
+    type: 'line',
+    plugins: [lineNames],
+    data: { labels: D.years, datasets: DRAWN.map((run, i) => ({
+      label: title(run), data: run[key], borderColor: lineColor(i), backgroundColor: lineColor(i), borderWidth: 2, borderDash: i ? [] : [5, 4], tension: 0,
+      // The normal run is drawn on top, as the scenarios follow it until their first bad year
+      order: i ? 1 : 0,
+      pointStyle: c => ranOut(run, c) ? 'crossRot' : 'circle', pointBorderWidth: c => ranOut(run, c) ? 2.5 : 1,
+      pointRadius: c => ranOut(run, c) ? 6 : 0,
+      pointHoverRadius: 5
+    })) },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      layout: { padding: { right: named ? 130 : 0 } },
+      interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { display: false }, tooltip: { usePointStyle: false, callbacks: { label: c => c.dataset.label + ': ' + fmt(c.parsed.y) } } },
+      scales: {
+        x: { grid: { display: false }, ticks: { color: COLORS.tick, maxTicksLimit: 9, maxRotation: 0, font: { size: 12 } } },
+        y: { grid: { color: c => c.tick.value === 0 ? COLORS.zero : COLORS.grid }, border: { display: false }, ticks: { color: COLORS.tick, callback: short, maxTicksLimit: 6, font: { size: 12 } } }
+      }
+    }
+  });
+}
+
+addChart('total', 'Total assets', 'Investments and cash at the end of each year' + (UNIT_LINKED ? ', most of which belong to the customers.' : '.'));
+if (SHORTFALL) addChart('shortfall', 'Guarantee shortfall', 'How far the guarantees are above the values of the policies at the end of each year, counting only the policies where they are.');
+if (UNIT_LINKED) addChart('company', SHORTFALL ? 'Company account after the guarantee shortfall' : 'Company account', 'What the insurer has left at the end of each year.');
+</script>
+</body>
+</html>

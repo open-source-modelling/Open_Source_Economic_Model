@@ -16,11 +16,13 @@ import osem.main
 import osem.ReportClass
 from osem.AllocationClasses import AllocationBand, AllocationBands, AssetClass
 from osem.BondClasses import CorpBond, GovBond
+from osem.CurvesClass import Curves
 from osem.MainLoop import BondTables, add_new_bonds
 from osem.ImportData import import_SWEiopa
 from osem.ManagerClass import AssetMix, ManagerDecision, ManagerSummary, decisions_to_frame
 from osem.NewBondClasses import create_new_bonds
 from osem.ReportClass import build_report_data, create_report, reconcile_results, render_report
+from osem.ScenarioClass import scenario_to_frame
 from osem.SectorClass import Sector, sector_column
  
 
@@ -159,11 +161,12 @@ def _save_run(
     bands: AllocationBands = NO_BANDS,
     decisions: Sequence[tuple[ManagerDecision, AssetMix]] = (),
 ) -> None:
-    # The files that main.py saves on every run for the report. The last two are only a header when
-    # there are no bands and no manager
+    # The files that main.py saves on every run for the report. The last three are only a header when
+    # there are no bands, no manager and no scenario
     results.to_csv(folder / "Results.csv")
     bands.to_frame().to_csv(folder / "Allocation_Bands.csv", index=False)
     decisions_to_frame(list(decisions)).to_csv(folder / "Manager_Decisions.csv", index=False, encoding="utf-8-sig")
+    scenario_to_frame(None).to_csv(folder / "Scenario.csv", index=False, encoding="utf-8-sig")
 
 
 def _report_data(html: str) -> dict[str, Any]:
@@ -591,6 +594,8 @@ def test_main_writes_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod
     # Written on every run, here with only its header as no bonds are bought without bands
     new_bonds = pd.read_csv(tmp_path / "Output" / "New_Bonds.csv")
     assert new_bonds.empty and new_bonds.columns[0] == "Asset_ID"
+    assert data["scenario"] is None
+    assert (tmp_path / "Output" / "Scenario.csv").read_text(encoding="utf-8-sig") == SCENARIO_HEADER
     # Also written on every run, with only its header as no manager decides in this one
     decisions = pd.read_csv(tmp_path / "Output" / "Manager_Decisions.csv")
     assert decisions.empty and decisions.columns[0] == "Date"
@@ -1568,7 +1573,7 @@ def test_main_asks_the_llm_on_every_date_but_the_last(tmp_path: Path, monkeypatc
 def test_main_keeps_the_earlier_years_when_the_llm_cannot_be_asked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _set_up_run(tmp_path, monkeypatch, "unit_linked")
     summaries = _let_an_llm_decide(tmp_path, monkeypatch, [(20, 30, 40, 10)] * 2)  # Not enough for the third call
-    names = ("Results.csv", "New_Bonds.csv", "Manager_Decisions.csv")
+    names = ("Results.csv", "New_Bonds.csv", "Manager_Decisions.csv", "Scenario.csv")
     for name in names:
         (tmp_path / "Output" / name).write_text("left over from an earlier run", encoding="utf-8")
 
@@ -1614,3 +1619,281 @@ def test_main_rejects_an_unknown_manager_mode(tmp_path: Path, monkeypatch: pytes
 
     with pytest.raises(ValueError, match="manager_mode must be 'rule', 'llm' or 'replay'"):
         osem.main.main()
+
+
+# ---------- runs with a scenario ----------
+
+SCENARIO_HEADER = "Scenario,Date,Equity,Total_Return_Index,Interest_Rate,Corporate_Spread\n"
+
+
+def _set_scenario(tmp_path: Path, scenario: str, rows: str) -> None:
+    (tmp_path / FIXTURE_INPUT / "Scenarios.csv").write_text(SCENARIO_HEADER + rows, encoding="utf-8")
+    parameters = tmp_path / FIXTURE_INPUT / "Parameters.csv"
+    text = re.sub(r"scenario,[^\r\n]*", f"scenario,{scenario}", parameters.read_text(encoding="utf-8"))
+    parameters.write_text(text, encoding="utf-8")
+
+
+def _hold_one_share_and_one_index(tmp_path: Path) -> None:
+    # The share grows by 2% a year and pays 5% of its price every 3 December; the index grows by 6.2%
+    for name, asset_id in (("Equity_Portfolio.csv", "XXEQ20000028"), ("Index_Portfolio.csv", "XXIX00000011")):
+        path = tmp_path / FIXTURE_INPUT / name
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+        path.write_text("\n".join([lines[0], *(line for line in lines if line.startswith(asset_id))]) + "\n", encoding="utf-8")
+
+
+def _returns(summaries: list[ManagerSummary], asset_class: AssetClass) -> list[float]:
+    # The last summary has the return of every year that the manager was asked in, 2024 to 2032
+    return [year[asset_class] or 0.0 for year in summaries[-1].returns.values()]
+
+
+def test_main_moves_the_prices_and_dividends_of_a_scenario(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    _hold_one_share_and_one_index(tmp_path)
+    mixes = [(20, 20, 40, 20)] * 9
+    normal = _let_an_llm_decide(tmp_path, monkeypatch, mixes)
+    osem.main.main()
+    # Takes away the first stand-in, which would also be asked in the next run
+    monkeypatch.undo()
+    monkeypatch.chdir(tmp_path)
+    _set_scenario(tmp_path, "crash", "crash,29/04/2026,-0.3,-0.4,,\ncrash,29/04/2027,0.15,,,\n")
+    bad = _let_an_llm_decide(tmp_path, monkeypatch, mixes)
+
+    osem.main.main()
+
+    # The indices pay nothing, so their return is the change itself
+    indices, usual_indices = _returns(bad, AssetClass.TOTAL_RETURN_INDEX), _returns(normal, AssetClass.TOTAL_RETURN_INDEX)
+    assert indices[2] == pytest.approx(-0.4)
+    assert indices[:2] + indices[3:] == pytest.approx(usual_indices[:2] + usual_indices[3:])
+    # From 29 April to 3 December are 218 of the 365 days. The price moves evenly over the year, and
+    # the dividend is 5% of the price on that day
+    equities, usual_equities = _returns(bad, AssetClass.EQUITY), _returns(normal, AssetClass.EQUITY)
+    assert equities[2] == pytest.approx(-0.3 + 0.05 * 0.7 ** (218 / 365))
+    assert equities[3] == pytest.approx(0.15 + 0.05 * 1.15 ** (218 / 365))
+    assert usual_equities[2] == pytest.approx(1.02 ** (365 / 365.25) - 1 + 0.05 * 1.02 ** (218 / 365.25))
+    # Every other year is a normal one, also after the bad one: the dividends follow the new price
+    assert equities[:2] + equities[4:] == pytest.approx(usual_equities[:2] + usual_equities[4:])
+
+    # The manager sees the bad year when it is over, and is never told about a later one
+    for summary, usual in zip(bad[:2], normal[:2]):
+        assert summary == usual
+    assert [len(summary.returns) for summary in bad] == list(range(1, 10))
+
+    data = _report_data((tmp_path / "Output" / "Report.html").read_text(encoding="utf-8"))
+    assert data["scenario"] == "crash: 2026 equities \u221230%, indices \u221240%; 2027 equities +15%"
+    assert all(check["passed"] for check in data["checks"])
+
+
+@pytest.mark.parametrize("mode", ["cashflow", "unit_linked"])
+def test_main_follows_the_mix_of_the_manager_in_a_scenario(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    _set_up_run(tmp_path, monkeypatch, mode)
+    _set_scenario(tmp_path, "crash", "crash,29/04/2026,-0.3,-0.3,,\nother,29/04/2025,-0.5,,,\n")
+    mixes = [(0.2, 0.3, 0.4, 0.1)] * 9
+    _follow_mixes(tmp_path, mixes)
+
+    osem.main.main()
+
+    results = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
+    assert _asset_class_weights(results).iloc[1:10].to_numpy() == pytest.approx(np.array(mixes), abs=1e-9)
+    assert results["Portfolio return"].iloc[1:].idxmin() == "2026-04-29"
+    saved = (tmp_path / "Output" / "Scenario.csv").read_text(encoding="utf-8-sig")
+    assert saved == SCENARIO_HEADER + "crash,29/04/2026,-0.3,-0.3,,\n"
+    data = _report_data((tmp_path / "Output" / "Report.html").read_text(encoding="utf-8"))
+    assert all(check["passed"] for check in data["checks"])
+
+
+def test_main_rejects_a_scenario_that_is_not_in_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    _set_scenario(tmp_path, "Crash", "crash,29/04/2026,-0.3,-0.3,,\nslump,29/04/2025,-0.5,,,\n")
+
+    with pytest.raises(ValueError, match=r"must be 'none', 'all' or a scenario in .*Scenarios.csv \(crash, slump\), not 'Crash'"):
+        osem.main.main()
+
+
+def test_main_rejects_a_mistake_in_the_scenarios_also_in_a_normal_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    _set_scenario(tmp_path, "none", "crash,30/04/2026,-0.3,-0.3,,\n")
+
+    with pytest.raises(ValueError, match="Row 1 of .*Scenarios.csv: 30/04/2026 is not a projection date"):
+        osem.main.main()
+
+
+def _files(folder: Path) -> dict[str, bytes]:
+    return {path.name: path.read_bytes() for path in folder.iterdir() if path.is_file()}
+
+
+@pytest.mark.parametrize("mode, manager", [("cashflow", False), ("cashflow", True), ("unit_linked", False)])
+def test_main_runs_every_scenario_as_if_it_were_the_only_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, manager: bool
+) -> None:
+    _set_up_run(tmp_path, monkeypatch, mode)
+    if manager:
+        _follow_mixes(tmp_path, [(0.2, 0.3, 0.4, 0.1)] * 9)
+    rows = "Equity crash,29/04/2026,-0.3,-0.3,,\nslump,29/04/2025,-0.5,,,\n"
+    single_runs: dict[str, dict[str, bytes]] = {}
+    for scenario in ("none", "Equity crash", "slump"):
+        _set_scenario(tmp_path, scenario, rows)
+        osem.main.main()
+        single_runs[scenario] = _files(tmp_path / "Output")
+        shutil.rmtree(tmp_path / "Output")
+        (tmp_path / "Output").mkdir()
+    _set_scenario(tmp_path, "all", rows)
+
+    osem.main.main()
+
+    normal = _files(tmp_path / "Output")
+    comparison = pd.read_csv(tmp_path / "Output" / "Scenario_Comparison.csv", encoding="utf-8-sig")
+    page = normal.pop("Scenario_Comparison.html").decode("utf-8")
+    del normal["Scenario_Comparison.csv"]
+    assert normal == single_runs["none"]
+    assert _files(tmp_path / "Output" / "Scenarios" / "Equity crash") == single_runs["Equity crash"]
+    assert _files(tmp_path / "Output" / "Scenarios" / "slump") == single_runs["slump"]
+    assert comparison["Scenario"].value_counts().to_dict() == {"none": 11, "Equity crash": 11, "slump": 11}
+    links = [run["report"] for run in _report_data(page)["runs"]]
+    assert links == ["Report.html", "Scenarios/Equity%20crash/Report.html", "Scenarios/slump/Report.html"]
+
+
+def test_main_goes_on_when_the_assets_of_a_scenario_run_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    # Less than the 816,000 of assets, but more than what is left of them after the crash
+    (tmp_path / FIXTURE_INPUT / "Liability_Cashflow.csv").write_text(
+        "Liability_Date,Liability_Size\n29/04/2026,600000\n", encoding="utf-8"
+    )
+    _set_scenario(tmp_path, "all", "crash,29/04/2025,-0.95,-0.95,,\nboom,29/04/2025,0.5,0.5,,\n")
+    crash_folder = tmp_path / "Output" / "Scenarios" / "crash"
+    crash_folder.mkdir(parents=True)
+    for name in ("Report.html", "Allocation_Bands.csv", "UL_Policy_History.csv", "My_Notes.txt"):
+        (crash_folder / name).write_text("left over from an earlier run", encoding="utf-8")
+
+    osem.main.main()
+
+    # The report and the bands of the earlier run are gone; a file of the user stays
+    assert sorted(_files(crash_folder)) == [
+        "Manager_Decisions.csv", "My_Notes.txt", "New_Bonds.csv", "Results.csv", "Scenario.csv",
+    ]
+    data = _report_data((tmp_path / "Output" / "Scenario_Comparison.html").read_text(encoding="utf-8"))
+    normal, crash, boom = data["runs"]
+    assert (crash["name"], crash["report"], crash["exhausted_year"]) == ("crash", None, 2026)
+    assert crash["closing_assets"] is None and crash["lowest"]["value"] < 0 and crash["lowest"]["year"] == 2026
+    assert len(crash["total"]) == 4
+    assert len(data["years"]) == len(normal["total"]) == len(boom["total"]) == 11
+    assert normal["exhausted_year"] is None and boom["closing_assets"] > normal["closing_assets"] > 0
+
+
+def test_main_needs_a_scenario_to_run_all_of_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    _set_scenario(tmp_path, "all", "")
+
+    with pytest.raises(ValueError, match="scenario is 'all', but .*Scenarios.csv has no scenarios"):
+        osem.main.main()
+
+
+def test_main_does_not_ask_an_llm_in_every_scenario(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    _set_scenario(tmp_path, "all", "crash,29/04/2026,-0.3,-0.3,,\n")
+    _set_manager_mode(tmp_path, "llm")
+
+    with pytest.raises(ValueError, match="scenario 'all' needs manager_mode 'rule' or 'replay'"):
+        osem.main.main()
+
+
+def _fixture_curves() -> Curves:
+    # The yield curves of a fixture run, without any scenario
+    _, curve, parameters, _ = import_SWEiopa(
+        str(FIXTURE / "Input" / "Param_no_VA.csv"), str(FIXTURE / "Input" / "Curves_no_VA.csv"), "Slovenia"
+    )
+    curves = Curves(parameters["UFR"] / 100, 1e-10, 0.0001, date(2023, 4, 29), "Slovenia")
+    curves.set_observed_term_structure(
+        maturity_vec=np.asarray(curve.index, dtype=np.float64), yield_vec=np.asarray(curve, dtype=np.float64)
+    )
+    curves.calc_fwd_rates()
+    curves.project_forward_rate(11)
+    curves.calibrate_projected(11, 0.05, 0.5, 1000)
+    return curves
+
+
+def test_main_reprices_the_bonds_of_a_scenario(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    # One corporate bond that pays 8.125 every 28 January and 100 on 28/01/2033
+    path = tmp_path / FIXTURE_INPUT / "Corporate_Bond_Portfolio.csv"
+    lines = path.read_text(encoding="utf-8-sig").splitlines()
+    path.write_text("\n".join([lines[0], *(line for line in lines if line.startswith("FR0000471930"))]) + "\n", encoding="utf-8")
+    mixes = [(20, 20, 40, 20)] * 9
+    normal = _let_an_llm_decide(tmp_path, monkeypatch, mixes)
+    osem.main.main()
+    monkeypatch.undo()
+    monkeypatch.chdir(tmp_path)
+    _set_scenario(tmp_path, "rates", "rates,29/04/2026,,,0.01,0.02\nrates,29/04/2028,,,-0.03,-0.005\n")
+    bad = _let_an_llm_decide(tmp_path, monkeypatch, mixes)
+
+    osem.main.main()
+
+    # The changes add up and stay until the end of the run
+    yield_changes = [0.0, 0.0, 0.0, 0.01, 0.01, -0.02, -0.02, -0.02, -0.02, -0.02]  # From 2023 to 2032
+    spread_changes = [0.0, 0.0, 0.0, 0.02, 0.02, 0.015, 0.015, 0.015, 0.015, 0.015]
+    yields = [summary.risk_free_yield for summary in bad]
+    usual_yields = [summary.risk_free_yield for summary in normal]
+    assert np.subtract(yields, usual_yields) == pytest.approx(yield_changes[1:])
+
+    # The price of the bond by hand, from the yields of the normal run
+    curves = _fixture_curves()
+
+    def price(year: int, spread: float) -> float:
+        today = date(2023 + year, 4, 29)
+        times = np.array([(date(paid, 1, 28) - today).days / 365.25 for paid in range(2024 + year, 2034)])
+        flows = np.array([8.125] * (len(times) - 1) + [108.125])
+        base = np.asarray(curves.retrieve_rates(year, times, "Yield", 0.0), dtype=np.float64)[:, 0]
+        return float(np.sum(flows * (1 + base + yield_changes[year] + spread) ** -times))
+
+    low, high = 0.0, 0.1  # The z-spread of the bond at the start, at which it costs 132.6311
+    for _ in range(60):
+        middle = (low + high) / 2
+        low, high = (middle, high) if price(0, middle) > 132.6311 else (low, middle)
+    prices = [price(year, low + spread_changes[year]) for year in range(10)]
+    returns = [(prices[year] + 8.125) / prices[year - 1] - 1 for year in range(1, 10)]
+    assert _returns(bad, AssetClass.CORPORATE_BOND) == pytest.approx(returns, abs=1e-7)
+    assert returns[2] < 0 < _returns(normal, AssetClass.CORPORATE_BOND)[2]
+    # Government bonds have the change of the yields only, and equities and indices none of the two
+    government, usual_government = (_returns(run, AssetClass.GOVERNMENT_BOND) for run in (bad, normal))
+    assert government[:2] == pytest.approx(usual_government[:2])
+    assert government[2] < usual_government[2] and government[4] > usual_government[4]
+    for asset_class in (AssetClass.EQUITY, AssetClass.TOTAL_RETURN_INDEX):
+        assert _returns(bad, asset_class) == pytest.approx(_returns(normal, asset_class))
+    data = _report_data((tmp_path / "Output" / "Report.html").read_text(encoding="utf-8"))
+    assert data["scenario"] == (
+        "rates: 2026 interest rates +1 point, corporate spreads +2 points; "
+        "2028 interest rates \u22123 points, corporate spreads \u22120.5 points"
+    )
+    assert all(check["passed"] for check in data["checks"])
+
+
+def test_main_issues_new_bonds_at_the_rates_of_a_scenario(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    _write_bands(tmp_path, ["Asset_Class,Corporate_Bond,0.20,0.40", "Asset_Class,Government_Bond,0.30,0.60"])
+    sectors = ("Consumer Goods", "Financials", "Health Care", "Telecommunications")
+    _write_new_bonds(
+        tmp_path, [f"Corporate_Bond,{sector},3,1" for sector in sectors], ["Government_Bond,Generic,3,1"]
+    )
+    new_bonds: dict[str, pd.DataFrame] = {}
+    for scenario in ("none", "rates"):
+        _set_scenario(tmp_path, scenario, "rates,29/04/2026,,,0.01,0.02\n")
+        osem.main.main()
+        new_bonds[scenario] = pd.read_csv(tmp_path / "Output" / "New_Bonds.csv", index_col="Asset_ID")
+    usual, changed = new_bonds["none"], new_bonds["rates"]
+    starting_spreads = dict(zip(usual["Sector"].tolist(), usual["Z_Spread"].tolist()))
+
+    curves = _fixture_curves()
+    issue_dates = pd.to_datetime(changed["Issue_Date"]).dt.date.tolist()
+    years = [issue_date.year - 2023 for issue_date in issue_dates]
+    assert min(years) < 3 < max(years)
+    for year, asset_type, sector, spread, coupon in zip(
+        years, changed["Asset_Type"], changed["Sector"], changed["Z_Spread"], changed["Coupon_Rate"]
+    ):
+        in_scenario = year >= 3
+        corporate = asset_type == "Corporate_Bond"
+        assert spread == pytest.approx(starting_spreads[sector] + (0.02 if in_scenario and corporate else 0.0))
+        # The coupon at which three yearly payments and the notional are worth 100
+        issue_date = date(2023 + year, 4, 29)
+        times = np.array([(date(issue_date.year + paid, 4, 29) - issue_date).days / 365.25 for paid in (1, 2, 3)])
+        base = np.asarray(curves.retrieve_rates(year, times, "Yield", 0.0), dtype=np.float64)[:, 0]
+        discount = (1 + base + (0.01 if in_scenario else 0.0) + spread) ** -times
+        assert coupon == pytest.approx((1 - discount[-1]) / discount.sum())

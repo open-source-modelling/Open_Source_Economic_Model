@@ -7,3 +7,5 @@ Logs/*
 __pycache__/
 *.pyc
 *.egg-info/
+# The results of every scenario, one folder each
+Output/Scenarios/

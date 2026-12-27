@@ -32,7 +32,7 @@ osem = "osem.main:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-osem = ["report_template.html", "chart.umd.js"]
+osem = ["report_template.html", "comparison_template.html", "chart.umd.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["unit_tests"]

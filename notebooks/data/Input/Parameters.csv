@@ -9,3 +9,4 @@ Modelling_Date,30/09/2026
 liability_mode,cashflow
 random_seed,42
 manager_mode,rule
+scenario,none

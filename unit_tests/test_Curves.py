@@ -280,3 +280,28 @@ def test_bisection_alpha_raises_when_no_alpha_in_the_bracket_is_admissible(curve
                                  ALPHA_PRECISION, 1000)
 
     assert "no admissible value" in str(excinfo.value)
+
+
+def test_change_yields_moves_every_maturity_from_its_year_on(
+    curves_1: Curves, term_structure_maturity: FloatArray, term_structure_yield: FloatArray
+):
+    curves_1.set_observed_term_structure(maturity_vec=term_structure_maturity, yield_vec=term_structure_yield)
+    curves_1.calc_fwd_rates()
+    curves_1.project_forward_rate(4)
+    curves_1.calibrate_projected(4, 0.05, 0.5, 1000)
+    maturities = np.array([0.5, 1.0, 7.3, 60.0])
+
+    def rates(year: int, kind: str, spread: float = 0.0) -> FloatArray:
+        return np.asarray(curves_1.retrieve_rates(year, maturities, kind, spread), dtype=np.float64)[:, 0]
+
+    before = [rates(year, "Yield") for year in range(4)]
+    curves_1.change_yields(1, 0.01)
+    curves_1.change_yields(3, -0.03)
+
+    # Nothing in year 0, the first change from year 1 on, and both together in year 3
+    for year, change in enumerate([0.0, 0.01, 0.01, -0.02]):
+        assert rates(year, "Yield") == pytest.approx(before[year] + change, abs=1e-14)
+    assert (rates(0, "Yield") == before[0]).all()
+    assert rates(3, "Discount", 0.005) == pytest.approx((1 + before[3] - 0.02 + 0.005) ** -maturities)
+    with pytest.raises(ValueError, match="modelling date cannot be changed"):
+        curves_1.change_yields(0, 0.01)

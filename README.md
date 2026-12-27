@@ -55,11 +55,15 @@ The example in `Input/` is a fictional life insurer whose assets start at 107% o
 | `manager_mode` | `rule` | No investment manager, only the allocation bands count |
 | | `llm` | A large language model picks the asset mix, see [below](#let-a-language-model-play-the-manager) |
 | | `replay` | The model follows the decisions in `Manager_Decisions.csv`. The ones in the example file are invented and need `n_proj_years` to be 30 |
+| `scenario` | `none` | Every year is a normal one |
+| | a name | The bad or good years of this scenario happen, see [below](#try-bad-market-years) |
+| | `all` | Runs the model without a scenario and with each one in the file, and compares them |
 
-These files in `Input/` steer the trading and the new business:
+These files in `Input/` steer the markets, the trading and the new business:
 
 | File | Contents |
 | --- | --- |
+| `Scenarios.csv` | Bad or good years for equities, indices, interest rates and corporate bond spreads, by scenario |
 | `Allocation_Bands.csv` | Minimum and maximum weight of an asset class or sector, as a share of the invested assets |
 | `New_Corporate_Bonds.csv`, `New_Government_Bonds.csv` | Term and coupons a year of the newly issued bonds that the model can buy |
 | `Unit_Linked_Fund.csv` | Fees, lapse rate, premium growth and guaranteed rate of the unit-linked policies, and whether the insurer pays the guarantee on death and on lapse |
@@ -89,6 +93,7 @@ Every run writes these files to `Output/`:
 | `New_Bonds.csv` | Newly issued bonds that were bought |
 | `Allocation_Bands.csv` | Allocation bands that were used |
 | `Manager_Decisions.csv` | The mix that the manager asked for, the mix that was used, and why |
+| `Scenario.csv` | The years of the scenario that was used |
 | `UL_Policy_History.csv` | Path of every policy (`unit_linked` mode only) |
 
 To rebuild the report from the csv files without running the model again:
@@ -96,6 +101,41 @@ To rebuild the report from the csv files without running the model again:
 ```bash
 python -c "from osem.ReportClass import create_report; create_report('Output')"
 ```
+
+## Try bad market years
+
+Without a scenario, equities and indices grow at the same rate every year, and interest rates follow the forward rates of the starting curve. A scenario is a what-if story with bad (or good) years in it, for example for your own risk and solvency assessment (ORSA). Write it in `Input/Scenarios.csv`, one row for each year that is not normal:
+
+```
+Scenario,Date,Equity,Total_Return_Index,Interest_Rate,Corporate_Spread
+crash,30/09/2031,-0.3,-0.3,,
+crash and recovery,30/09/2031,-0.3,-0.3,,0.02
+crash and recovery,30/09/2032,0.15,0.15,,-0.02
+low rates,30/09/2027,,,-0.01,
+```
+
+Then set `scenario` in `Input/Parameters.csv` to a name from the file, such as `crash`, and run the model as usual. The report names the scenario and its years.
+
+- **Date:** the projection date on which the year ends. With a modelling date of 30/09/2026, these are 30/09/2027, 30/09/2028 and so on.
+- **Equities and indices:** -0.3 means that the price falls by 30% in that year, instead of its usual growth. Afterwards it grows at its usual rate again, from the lower level. The dividends follow the price of the share.
+- **Interest rates and corporate spreads:** 0.01 means one percentage point more. The change stays until the end of the run, unless a later row changes it back, so write it only once. Interest rates change by the same amount for every maturity. The spread changes for all corporate bonds, also for those issued later. Government bond spreads stay the same.
+- **Empty cells:** nothing unusual happens.
+- **Manager:** a scenario works with every `manager_mode`. The manager sees a bad year only when it is over, and nothing of what comes later.
+
+The file has no scenarios to begin with, because which years are bad, and how bad, is your assumption.
+
+The model does not revalue the liabilities when interest rates change. In `cashflow` mode, the payments stay the same, so lower rates first look like good news: the bonds gain value. The cost shows in later years, when the money is reinvested at lower rates.
+
+To compare your scenarios, set `scenario` to `all`. The model then runs once without a scenario and once for each scenario in the file:
+
+| Output | Contents |
+| --- | --- |
+| `Output/Scenario_Comparison.html` | A table and charts that compare the runs: the assets by year, the guarantee shortfall and the company account, the lowest point, and the year in which the assets run out. It links to the report of each run |
+| `Output/Scenario_Comparison.csv` | The numbers behind it, one row for each run and year |
+| `Output/Scenarios/` | All results of each scenario, in a folder with its name |
+| `Output/` | The results of the run without a scenario, as usual |
+
+If the assets run out in one scenario, the others still run. `all` works with `manager_mode` `rule` and `replay`. With `llm`, run one scenario at a time. The folder of a scenario that you take out of the file stays until you delete it.
 
 ## Let a language model play the manager
 
@@ -121,7 +161,7 @@ Good to know:
 - **Other models:** if the chosen model declines to answer, Anthropic asks another of its models.
 - **Repeating a run:** answers differ from run to run. To get the same run again, copy `Output/Manager_Decisions.csv` to `Input/`, set `manager_mode` to `replay` and keep the other inputs.
 - **Failed calls:** the run stops and says why, and the years before it are saved.
-- **Limits:** markets in the model are steady and no year is a bad one, so a run does not show how the manager would act in a crisis.
+- **Bad years:** without a scenario, every year is about the same. To see how the manager acts in a crisis, add [bad market years](#try-bad-market-years).
 
 ## Documentation
 

@@ -350,6 +350,103 @@ def grow_prices(
     price[current_date] = price[previous_date] * (1 + growth_rate) ** time_frac
     return price
 
+def set_price_change(
+    price: pd.DataFrame, price_change: float, previous_date: dt.date, current_date: dt.date
+) -> pd.DataFrame:
+    """
+    Change the price of every asset by the same percentage from previous_date to current_date, as
+    a scenario does for a whole asset class. Takes the place of grow_prices in that period.
+
+    Parameters
+    ----------
+    price : pd.DataFrame
+        Per-asset prices indexed by asset_id with date columns. The current_date column is
+        added, or replaced if it is already there.
+    price_change : float
+        The change over the whole period. Ex. price_change = -0.3 for a fall of 30%
+    previous_date : dt.date
+        The date the prices change from; must be a column of price.
+    current_date : dt.date
+        The date the prices change to.
+
+    Returns
+    -------
+    pd.DataFrame
+        The price DataFrame, with the current_date column filled in.
+    """
+    price[current_date] = price[previous_date] * (1 + price_change)
+    return price
+
+def scale_dividends(
+    dividends: pd.DataFrame,
+    price_change: float,
+    growth_rate: pd.Series,
+    previous_date: dt.date,
+    current_date: dt.date,
+    time_frac: float,
+) -> pd.DataFrame:
+    """
+    Make the dividends follow the price in a period in which a scenario sets the price change. The
+    dividends are calculated before the run from a price that grows at its usual rate. The price
+    now ends the period at (1 + price_change) / (1 + growth_rate) ** time_frac times that level,
+    and stays that much off it, so every later dividend is multiplied by this ratio. Within the
+    period the price moves evenly to its new level, so a dividend after half of the period is
+    multiplied by the square root of the ratio.
+
+    Must be called before the dividends of the period are paid out by process_expired_cf.
+
+    Parameters
+    ----------
+    dividends : pd.DataFrame
+        Dividends per unit that are not paid yet (rows = asset_id, columns = payment dates).
+    price_change : float
+        The change of every share price over the period. Ex. price_change = -0.3
+    growth_rate : pd.Series
+        Usual annual growth rate of each share, indexed by asset_id.
+    previous_date : dt.date
+        Start of the period.
+    current_date : dt.date
+        End of the period.
+    time_frac : float
+        Years between the two dates, as in grow_prices.
+
+    Returns
+    -------
+    pd.DataFrame
+        The dividends at the new price level, as a new table.
+    """
+    ratio = (1 + price_change) / (1 + growth_rate) ** time_frac
+    period_days = (current_date - previous_date).days
+    scaled = dividends.copy()
+    for payment_date in cast(List[dt.date], dividends.columns.tolist()):
+        # A dividend on the modelling date itself is paid in the first period, at the old price
+        share_of_period = min((payment_date - previous_date).days / period_days, 1.0)
+        scaled[payment_date] = dividends[payment_date] * ratio ** share_of_period
+    return scaled
+
+def change_spreads(zspread: pd.DataFrame, asset_ids: List[str], change: float) -> pd.DataFrame:
+    """
+    Change the z-spread of some bonds by the same amount, as a scenario does for the corporate
+    bonds. The new spreads count from the next repricing on.
+
+    Parameters
+    ----------
+    zspread : pd.DataFrame
+        Z-spread of each bond, indexed by asset_id.
+    asset_ids : List[str]
+        The bonds whose spread changes. Ex. the ids of all corporate bonds
+    change : float
+        The change as a decimal. Ex. change = 0.02 for two percentage points more
+
+    Returns
+    -------
+    pd.DataFrame
+        The z-spreads after the change, as a new table.
+    """
+    changed = zspread.copy()
+    changed.loc[asset_ids] += change
+    return changed
+
 def remaining_liability_payments(cash_flows: pd.DataFrame) -> float:
     """
     Add up the liability cash flows that have not expired yet, without discounting. Includes any
@@ -435,6 +532,10 @@ def portfolio_total_return(start_market_value: float, end_market_value: float, a
             f"the portfolio held no assets at the start of the period"
         )
     return float((end_market_value + asset_income) / start_market_value - 1)
+
+class AssetsExhaustedError(RuntimeError):
+    """The assets of a run have run out, so it cannot go on (see assets_exhausted)."""
+
 
 def assets_exhausted(market_value: float, cash: float) -> bool:
     """

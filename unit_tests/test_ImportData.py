@@ -41,7 +41,7 @@ INPUT_SECTION = (
     "government_bonds = Government_Bond_Portfolio.csv\nindices = Index_Portfolio.csv\nallocation_bands = Allocation_Bands.csv\n"
     "new_corporate_bonds = New_Corporate_Bonds.csv\nnew_government_bonds = New_Government_Bonds.csv\n"
     "manager_settings = Manager.csv\nmanager_character = Manager_Character.txt\n"
-    "manager_decisions = Manager_Decisions.csv\ncash = Cash_Portfolio.csv\n"
+    "manager_decisions = Manager_Decisions.csv\nscenarios = Scenarios.csv\ncash = Cash_Portfolio.csv\n"
     "equities = Equity_Portfolio.csv\nparam_no_VA = Param_no_VA.csv\n"
     "sector_spread = Sector_Spread.csv\nparameters = Parameters.csv\nliability = Liability_Cashflow.csv\n"
     "cashflow_new_business = Cashflow_New_Business.csv\n"
@@ -90,9 +90,9 @@ def test_get_configuration_reads_the_new_bond_files(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("key", [
-    "new_corporate_bonds", "new_government_bonds", "manager_settings", "manager_character", "manager_decisions",
+    "new_corporate_bonds", "new_government_bonds", "manager_settings", "manager_character", "manager_decisions", "scenarios",
 ])
-def test_get_configuration_requires_the_new_bond_and_manager_files(tmp_path: Path, key: str) -> None:
+def test_get_configuration_requires_the_new_bond_manager_and_scenario_files(tmp_path: Path, key: str) -> None:
     ini_file = tmp_path / "ALM.ini"
     ini_file.write_text("\n".join(line for line in INPUT_SECTION.splitlines() if not line.startswith(key)))
 
