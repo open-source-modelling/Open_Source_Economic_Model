@@ -29,9 +29,11 @@ The project is still in development.
 You need Python 3.10 or later. From the repository root:
 
 ```bash
-pip install -e .
+pip install -e . -c requirements.txt
 python -m osem.main   # or just: osem
 ```
+
+`-c requirements.txt` installs the exact package versions that this version of OSEM was tested with, so two installations match. To install one numbered version, download it from the [releases](https://github.com/open-source-modelling/Open_Source_Economic_Model/releases). [CHANGELOG.md](CHANGELOG.md) says what changed in each version, and whether the results move.
 
 The example runs the model six times, once without a scenario and once for each of its five [scenarios](#try-bad-market-years). This takes a few minutes. Then open these files in a browser:
 
@@ -182,7 +184,7 @@ To see what extra lapses cost, look at the guarantees paid and at the company ac
 A Claude model of Anthropic can play the investment manager. You need two more packages and an account on the [Claude Console](https://platform.claude.com), which pays for the calls:
 
 ```bash
-pip install -e ".[llm]"
+pip install -e ".[llm]" -c requirements.txt
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 ```
 
