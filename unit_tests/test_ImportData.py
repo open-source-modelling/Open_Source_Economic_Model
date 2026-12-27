@@ -47,7 +47,7 @@ INPUT_SECTION = (
     "cashflow_new_business = Cashflow_New_Business.csv\n"
     "mortality = mortality.csv\nunit_linked_policies = Unit_Linked_Policies.csv\n"
     "unit_linked_new_business = Unit_Linked_New_Business.csv\n"
-    "unit_linked_fund = Unit_Linked_Fund.csv\noutput_path = Output\n"
+    "unit_linked_fund = Unit_Linked_Fund.csv\noutput_path = Output\nruns_path = Output/Runs\n"
 )
 
 

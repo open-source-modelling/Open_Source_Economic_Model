@@ -45,6 +45,7 @@ summary { cursor: pointer; font-size: 13px; color: var(--ink-2); }
 <main>
 <h1>OSEM scenario comparison</h1>
 <p class="sub" id="subtitle"></p>
+<p class="sub" id="run" hidden></p>
 
 <h2>The runs</h2>
 <p class="note" id="runs-note"></p>
@@ -91,6 +92,10 @@ const ranOut = (run, point) => run.exhausted_year !== null && point.dataIndex ==
 const table = (head, rows) => '<thead><tr>' + head.map(h => '<th scope="col">' + h + '</th>').join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody>';
 
 el('subtitle').textContent = (UNIT_LINKED ? 'Unit-linked' : 'Fixed cash-flow') + ' runs, ' + D.years[0] + ' to ' + D.years[D.years.length - 1];
+if (D.run) {
+  el('run').hidden = false;
+  el('run').textContent = D.run;
+}
 el('runs-note').textContent = UNIT_LINKED
   ? 'The company account is what the insurer has earned in fees and not spent on guarantees' + (SHORTFALL ? ', less the shortfall: how far the guarantees are above the values of the policies. The lowest and largest amounts are' : '. The lowest amounts are') + ' those after the start of the run.' +
     (D.has_guarantees && !SHORTFALL ? ' No guarantee is above the value of its policy at the end of any year.' : '')

@@ -87,6 +87,7 @@ th:first-child, td:first-child { text-align: left; }
 <h1>OSEM run report</h1>
 <p class="sub" id="subtitle"></p>
 <p class="sub" id="scenario" hidden></p>
+<p class="sub" id="run" hidden></p>
 <p class="status" id="status"></p>
 <div class="banner" id="banner" role="alert" hidden></div>
 
@@ -404,6 +405,10 @@ el('subtitle').textContent = (UNIT_LINKED ? 'Unit-linked' : 'Fixed cash-flow') +
 if (D.scenario) {
   el('scenario').hidden = false;
   el('scenario').textContent = 'Scenario ' + D.scenario;
+}
+if (D.run) {
+  el('run').hidden = false;
+  el('run').textContent = D.run;
 }
 el('opening').textContent = fmt(D.opening_assets);
 el('closing').textContent = fmt(D.closing_assets);

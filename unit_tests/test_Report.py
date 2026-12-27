@@ -3,7 +3,8 @@ import math
 import re
 import shutil
 import sys
-from datetime import date
+import zipfile
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -22,6 +23,7 @@ from osem.ImportData import import_SWEiopa
 from osem.ManagerClass import AssetMix, ManagerDecision, ManagerSummary, decisions_to_frame
 from osem.NewBondClasses import create_new_bonds
 from osem.ReportClass import build_report_data, create_report, reconcile_results, render_report
+from osem.RunRecordClass import CodeVersion, RunRecord
 from osem.ScenarioClass import scenario_to_frame
 from osem.SectorClass import Sector, sector_column
  
@@ -161,12 +163,15 @@ def _save_run(
     bands: AllocationBands = NO_BANDS,
     decisions: Sequence[tuple[ManagerDecision, AssetMix]] = (),
 ) -> None:
-    # The files that main.py saves on every run for the report. The last three are only a header when
-    # there are no bands, no manager and no scenario
+    # The files that main.py saves on every run for the report. The bands, the decisions and the
+    # scenario are only a header when there are none
     results.to_csv(folder / "Results.csv")
     bands.to_frame().to_csv(folder / "Allocation_Bands.csv", index=False)
     decisions_to_frame(list(decisions)).to_csv(folder / "Manager_Decisions.csv", index=False, encoding="utf-8-sig")
     scenario_to_frame(None).to_csv(folder / "Scenario.csv", index=False, encoding="utf-8-sig")
+    started = datetime(2026, 12, 27, 21, 1, 45, tzinfo=timezone.utc)
+    code = CodeVersion("0.1.0", "ab" * 32, "cd" * 20, False)
+    RunRecord(Path("2026-12-27_210145"), started, code).save_run_file(folder)
 
 
 def _report_data(html: str) -> dict[str, Any]:
@@ -517,6 +522,13 @@ def test_create_report_rebuilds_from_saved_files(tmp_path: Path, unit_linked_res
     data = _report_data(report_path.read_text(encoding="utf-8"))
     assert data["policies"][1]["exit"]["type"] == "Lapse"
     assert all(check["passed"] for check in data["checks"])
+    assert data["run"] == "Run 2026-12-27_210145, OSEM 0.1.0, commit cdcdcdc"
+
+    # The folder of a run keeps the policy history zipped
+    with zipfile.ZipFile(tmp_path / "UL_Policy_History.zip", "w") as archive:
+        archive.write(tmp_path / "UL_Policy_History.csv", "UL_Policy_History.csv")
+    (tmp_path / "UL_Policy_History.csv").unlink()
+    assert _report_data(create_report(str(tmp_path)).read_text(encoding="utf-8")) == data
 
 
 def test_create_report_ignores_older_history_in_cashflow_run(tmp_path: Path, cashflow_results:pd.DataFrame)-> None:
@@ -1587,7 +1599,7 @@ def test_main_keeps_the_earlier_years_when_the_llm_cannot_be_asked(tmp_path: Pat
     decisions = pd.read_csv(tmp_path / "Output" / "Manager_Decisions.csv", encoding="utf-8-sig")
     assert decisions["Date"].tolist() == ["29/04/2024", "29/04/2025"]
     assert pd.read_csv(tmp_path / "Output" / "New_Bonds.csv").columns[0] == "Asset_ID"
-    assert sorted(path.name for path in (tmp_path / "Output").iterdir()) == sorted(names)
+    assert sorted(_files(tmp_path / "Output")) == sorted([*names, "Run.csv"])
 
 
 def test_main_says_how_to_install_the_package_of_the_llm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1721,6 +1733,12 @@ def _files(folder: Path) -> dict[str, bytes]:
     return {path.name: path.read_bytes() for path in folder.iterdir() if path.is_file()}
 
 
+def _results_only(files: dict[str, bytes]) -> dict[str, bytes]:
+    # Without the name and the time of the run, which are different every time
+    report = re.sub(rb'"run":"[^"]*"', b"", files["Report.html"])
+    return {**{name: content for name, content in files.items() if name != "Run.csv"}, "Report.html": report}
+
+
 @pytest.mark.parametrize("mode, manager", [("cashflow", False), ("cashflow", True), ("unit_linked", False)])
 def test_main_runs_every_scenario_as_if_it_were_the_only_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, manager: bool
@@ -1733,7 +1751,7 @@ def test_main_runs_every_scenario_as_if_it_were_the_only_one(
     for scenario in ("none", "Equity crash", "slump"):
         _set_scenario(tmp_path, scenario, rows)
         osem.main.main()
-        single_runs[scenario] = _files(tmp_path / "Output")
+        single_runs[scenario] = _results_only(_files(tmp_path / "Output"))
         shutil.rmtree(tmp_path / "Output")
         (tmp_path / "Output").mkdir()
     _set_scenario(tmp_path, "all", rows)
@@ -1742,11 +1760,11 @@ def test_main_runs_every_scenario_as_if_it_were_the_only_one(
 
     normal = _files(tmp_path / "Output")
     comparison = pd.read_csv(tmp_path / "Output" / "Scenario_Comparison.csv", encoding="utf-8-sig")
-    page = normal.pop("Scenario_Comparison.html").decode("utf-8")
-    del normal["Scenario_Comparison.csv"]
-    assert normal == single_runs["none"]
-    assert _files(tmp_path / "Output" / "Scenarios" / "Equity crash") == single_runs["Equity crash"]
-    assert _files(tmp_path / "Output" / "Scenarios" / "slump") == single_runs["slump"]
+    page = (tmp_path / "Output" / "Scenario_Comparison.html").read_text(encoding="utf-8")
+    del normal["Scenario_Comparison.html"], normal["Scenario_Comparison.csv"]
+    assert _results_only(normal) == single_runs["none"]
+    assert _results_only(_files(tmp_path / "Output" / "Scenarios" / "Equity crash")) == single_runs["Equity crash"]
+    assert _results_only(_files(tmp_path / "Output" / "Scenarios" / "slump")) == single_runs["slump"]
     assert comparison["Scenario"].value_counts().to_dict() == {"none": 11, "Equity crash": 11, "slump": 11}
     links = [run["report"] for run in _report_data(page)["runs"]]
     assert links == ["Report.html", "Scenarios/Equity%20crash/Report.html", "Scenarios/slump/Report.html"]
@@ -1768,7 +1786,7 @@ def test_main_goes_on_when_the_assets_of_a_scenario_run_out(tmp_path: Path, monk
 
     # The report and the bands of the earlier run are gone; a file of the user stays
     assert sorted(_files(crash_folder)) == [
-        "Manager_Decisions.csv", "My_Notes.txt", "New_Bonds.csv", "Results.csv", "Scenario.csv",
+        "Manager_Decisions.csv", "My_Notes.txt", "New_Bonds.csv", "Results.csv", "Run.csv", "Scenario.csv",
     ]
     data = _report_data((tmp_path / "Output" / "Scenario_Comparison.html").read_text(encoding="utf-8"))
     normal, crash, boom = data["runs"]

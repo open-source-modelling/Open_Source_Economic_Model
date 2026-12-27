@@ -1,5 +1,6 @@
 """Tests for ComparisonClass.py. The runs of every scenario are in test_Report.py."""
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -7,6 +8,7 @@ import pandas as pd
 import pytest
 
 from osem.ComparisonClass import build_comparison_data, comparison_to_frame, create_comparison, run_folder
+from osem.RunRecordClass import CodeVersion, RunRecord
 from osem.ScenarioClass import Scenario
 
 NO_VALUE = float("nan")
@@ -109,11 +111,16 @@ def test_create_comparison_writes_a_page_that_works_offline(tmp_path: Path, scen
         _results([10.0, 0.0, 5.0], [90.0, 80.0, 85.0]).to_csv(folder / "Results.csv")
         (folder / "Report.html").write_text("a report", encoding="utf-8")
 
+    started = datetime(2026, 12, 27, 21, 1, 45, tzinfo=timezone.utc)
+    RunRecord(Path("2026-12-27_210145"), started, CodeVersion("0.1.0", "ab" * 32)).save_run_file(tmp_path)
+
     page = create_comparison(str(tmp_path), scenarios).read_text(encoding="utf-8")
 
     assert "__REPORT_DATA__" not in page and "__CHART_LIBRARY__" not in page
     assert "<script src" not in page and "<link" not in page
     data: dict[str, Any] = json.loads(page.split("const D = ", 1)[1].split(";\n", 1)[0].replace("<\\/", "</"))
+    # Without a commit, the checksum says which code it was
+    assert data["run"] == "Run 2026-12-27_210145, OSEM 0.1.0, code checksum abababababab"
     assert [run["name"] for run in data["runs"]] == ["none", *(scenario.name for scenario in scenarios)]
     assert all((tmp_path / run["report"].replace("%20", " ")).exists() for run in data["runs"])
     # A name or a description is free text, and never read as part of the page

@@ -96,7 +96,7 @@ When it needs more bonds to get there, the model buys bonds issued on that date,
 
 ## Results
 
-Every run writes these files to `Output/`:
+`Output/` has the results of the latest run:
 
 | File | Contents |
 | --- | --- |
@@ -107,12 +107,29 @@ Every run writes these files to `Output/`:
 | `Manager_Decisions.csv` | The mix that the manager asked for, the mix that was used, and why |
 | `Scenario.csv` | The years of the scenario that was used |
 | `UL_Policy_History.csv` | Path of every policy (`unit_linked` mode only) |
+| `Run.csv` | Which run and which version of the code gave these results, also shown at the top of the report |
 
 To rebuild the report from the csv files without running the model again:
 
 ```bash
 python -c "from osem.ReportClass import create_report; create_report('Output')"
 ```
+
+### Every run is kept
+
+Each run also gets a folder of its own, named after its start time, which the next run does not touch:
+
+| In `Output/Runs/2026-12-27_210145/` | Contents |
+| --- | --- |
+| `run_info.json` | OSEM version, Git commit, Python and package versions, start and end time, the user, a checksum of every input file, and how the run ended |
+| `ALM.ini`, `Input/` | Copies of the settings and of every input file that the run used |
+| `Output/` | All results, with the policy history zipped |
+| `run.log` | The log of the run |
+| `code.zip` | A copy of the code, only if the commit does not say it all: the code had uncommitted changes, or Git could not be found |
+
+- **To repeat a run**, copy its folder to another place, install the same version of OSEM and of the packages, and run `osem` in the copy. For a run with `manager_mode` `llm`, first [replay its decisions](#let-a-language-model-play-the-manager).
+- **To keep the runs somewhere else**, change `runs_path` in `ALM.ini`. The runs hold copies of your inputs, so with real customer data choose a protected folder that is not synced to a cloud. Git ignores `Output/Runs/`, but not another folder in the repository.
+- **To save space**, delete the folders of runs that you no longer need. OSEM never deletes them. The example takes about 5 MB, or 15 MB with `scenario` `all`.
 
 ## Try bad market years
 
@@ -147,7 +164,7 @@ To compare your scenarios, set `scenario` to `all`. The model then runs once wit
 | `Output/Scenarios/` | All results of each scenario, in a folder with its name |
 | `Output/` | The results of the run without a scenario, as usual |
 
-If the assets run out in one scenario, the others still run. `all` works with `manager_mode` `rule` and `replay`. With `llm`, run one scenario at a time. The folder of a scenario that you take out of the file stays until you delete it.
+If the assets run out in one scenario, the others still run. `all` works with `manager_mode` `rule` and `replay`. With `llm`, run one scenario at a time. The next run replaces all of these results in `Output/`, but they stay in the folder of their own run.
 
 ## Let a language model play the manager
 

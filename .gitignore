@@ -9,3 +9,5 @@ __pycache__/
 *.egg-info/
 # The results of every scenario, one folder each
 Output/Scenarios/
+# Every run with copies of its inputs, which can hold customer data
+Output/Runs/

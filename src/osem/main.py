@@ -96,7 +96,8 @@ from osem.MainLoop import (
     record_policy_history,
 )
 from osem.ComparisonClass import create_comparison, run_folder
-from osem.ReportClass import ALLOCATION_BANDS_FILE, POLICY_HISTORY_FILE, REPORT_FILE, create_report
+from osem.ReportClass import create_report
+from osem.RunRecordClass import RunRecord, record_run
 from osem.logging_utils import get_file_logger, set_log_level
 
 # Named explicitly: run as `python -m osem.main`, __name__ is "__main__", which is outside the osem
@@ -245,6 +246,45 @@ def check_inputs(conf: Configuration, settings: Settings, dates_of_interest: pd.
         get_cashflow_new_business(conf.input_cashflow_new_business)
 
 
+def list_input_files(conf: Configuration, settings: Settings, ini_file: str) -> List[str]:
+    """
+    List every file that the run reads, so that a copy of each can be kept with its results. Like
+    check_inputs, without the files of the other liability_mode and manager_mode.
+
+    Parameters
+    ----------
+    conf: Configuration
+        The names of the input files
+    settings: Settings
+        The run parameters
+    ini_file: str
+        The path of ALM.ini
+
+    Returns
+    -------
+    List[str]
+        The paths of the files
+    """
+    files = [
+        ini_file, conf.input_parameters, settings.EIOPA_param_file, settings.EIOPA_curves_file, conf.input_scenarios,
+        conf.input_cash_portfolio, conf.input_equity_portfolio, conf.input_corporate_bond_portfolio,
+        conf.input_government_bond_portfolio, conf.input_index_portfolio, conf.input_allocation_bands,
+        conf.input_new_corporate_bonds, conf.input_new_government_bonds,
+    ]
+    if settings.manager_mode == "llm":
+        files += [conf.input_manager_settings, conf.input_manager_character]
+    elif settings.manager_mode == "replay":
+        files += [conf.input_manager_decisions]
+    if settings.liability_mode == "unit_linked":
+        files += [
+            conf.input_unit_linked_policies, conf.input_unit_linked_fund, conf.input_unit_linked_new_business,
+            conf.input_mortality,
+        ]
+    else:
+        files += [conf.input_liability_cashflow, conf.input_cashflow_new_business]
+    return files
+
+
 def run_model(
     conf: Configuration,
     settings: Settings,
@@ -290,7 +330,7 @@ def run_model(
     scenario: Optional[Scenario]
         The bad and good years of the markets, or None for a normal run
     output_path: str
-        The folder for the results. It must exist
+        The folder for the results. It must exist, with the Run.csv that the report reads
 
     Returns
     -------
@@ -1083,23 +1123,29 @@ def run_model(
 
 
 def run_all_scenarios(
-    conf: Configuration, settings: Settings, dates_of_interest: pd.Series, scenarios: Dict[str, Scenario]
+    conf: Configuration,
+    settings: Settings,
+    dates_of_interest: pd.Series,
+    scenarios: Dict[str, Scenario],
+    run: RunRecord,
 ) -> None:
     """
     Run the model without a scenario and then once for every scenario, and compare the runs. The
-    normal run is saved in the output folder, like any other run, and each scenario in its own
-    folder below it. A run whose assets run out does not stop the others.
+    normal run is saved in the results folder of the record, like any other run, and each scenario
+    in its own folder below it. A run whose assets run out does not stop the others.
 
     Parameters
     ----------
     conf: Configuration
-        The names of the input files and the output folder
+        The names of the input files
     settings: Settings
         The run parameters
     dates_of_interest: pd.Series
         Every projection date, the first one first
     scenarios: Dict[str, Scenario]
         The scenarios by name
+    run: RunRecord
+        The record that keeps all of these runs together
 
     Returns
     -------
@@ -1109,17 +1155,15 @@ def run_all_scenarios(
     for scenario in (None, *scenarios.values()):
         name = scenario.name if scenario is not None else NORMAL_RUN
         logger.info(f"Start the run of scenario {name}")
-        output_path = run_folder(conf.output_path, name)
+        output_path = run_folder(str(run.output_path), name)
         output_path.mkdir(parents=True, exist_ok=True)
-        # A run that stops early does not write these, and the comparison would show the old ones
-        for file_name in (REPORT_FILE, ALLOCATION_BANDS_FILE, POLICY_HISTORY_FILE):
-            (output_path / file_name).unlink(missing_ok=True)
+        run.save_run_file(output_path)
         try:
             run_model(conf, settings, dates_of_interest, scenario, str(output_path))
         except AssetsExhaustedError:
             logger.warning(f"Scenario {name} ends early, because its assets ran out. The other runs go on")
     logger.info("Compare the scenarios")
-    create_comparison(conf.output_path, list(scenarios.values()))
+    create_comparison(str(run.output_path), list(scenarios.values()))
 
 
 def main() -> None:
@@ -1128,7 +1172,8 @@ def main() -> None:
 
     Reads ALM.ini from the current working directory and the input files it and
     Input/Parameters.csv point to. Runs the model once, with the scenario that Input/Parameters.csv
-    names, or once for every scenario.
+    names, or once for every scenario. The run is kept in a folder of its own, with copies of its
+    inputs, and its results are also copied to the output folder.
 
     Parameters
     ----------
@@ -1144,14 +1189,16 @@ def main() -> None:
         If an input file has a mistake (see check_inputs), there are more projection dates than
         projected curve years, or the scenario of the run is not in the scenario file
     ImportError, ManagerCallError, RuntimeError
-        If the run cannot start or has to stop early, see run_model
+        If the run cannot start or has to stop early, see run_model, or if the output folder cannot
+        be updated, see record_run
     """
     #logging.basicConfig(filename="ALM.log", level=logging.DEBUG)
 
     ####### PREPARATION OF ENVIRONMENT #######
     base_folder = os.getcwd()  # Get current working directory
     conf: Configuration
-    conf = get_configuration(os.path.join(base_folder, "ALM.ini"), os)
+    ini_file = os.path.join(base_folder, "ALM.ini")
+    conf = get_configuration(ini_file, os)
     # Switches tracing on or off
     tracer.enabled = conf.trace_enabled
     # set the logging level
@@ -1187,9 +1234,7 @@ def main() -> None:
     if settings.scenario == ALL_SCENARIOS:
         if not scenarios:
             raise ValueError(f"scenario is {ALL_SCENARIOS!r}, but {conf.input_scenarios} has no scenarios")
-        run_all_scenarios(conf, settings, dates_of_interest, scenarios)
-        return
-    if settings.scenario != NORMAL_RUN:
+    elif settings.scenario != NORMAL_RUN:
         if settings.scenario not in scenarios:
             raise ValueError(
                 f"scenario must be {NORMAL_RUN!r}, {ALL_SCENARIOS!r} or a scenario in {conf.input_scenarios} "
@@ -1198,7 +1243,11 @@ def main() -> None:
         scenario = scenarios[settings.scenario]
         logger.info(f"Scenario {scenario.name}: {scenario.description()}")
 
-    run_model(conf, settings, dates_of_interest, scenario, conf.output_path)
+    with record_run(list_input_files(conf, settings, ini_file), conf.output_path, conf.runs_path) as run:
+        if settings.scenario == ALL_SCENARIOS:
+            run_all_scenarios(conf, settings, dates_of_interest, scenarios, run)
+        else:
+            run_model(conf, settings, dates_of_interest, scenario, str(run.output_path))
 
 if __name__ == "__main__":
     main()

@@ -5,7 +5,7 @@ from urllib.parse import quote
 import pandas as pd
 
 from osem.MainLoop import assets_exhausted
-from osem.ReportClass import REPORT_FILE, RESULTS_FILE, render_report
+from osem.ReportClass import REPORT_FILE, RESULTS_FILE, describe_run, render_report
 from osem.ScenarioClass import NORMAL_RUN, Scenario
 from osem.logging_utils import get_file_logger
 
@@ -36,14 +36,14 @@ def run_folder(output_path: str, scenario_name: str) -> Path:
     Parameters
     ----------
     output_path: str
-        The output folder set in ALM.ini
+        The folder with the results of the normal run
     scenario_name: str
         The name of the scenario, or NORMAL_RUN
 
     Returns
     -------
     Path
-        The output folder itself for the normal run, and a folder below it for a scenario.
+        That folder itself for the normal run, and a folder below it for a scenario.
         Ex. Output/Scenarios/crash
     """
     if scenario_name == NORMAL_RUN:
@@ -189,7 +189,7 @@ def create_comparison(output_path: str, scenarios: List[Scenario]) -> Path:
     Parameters
     ----------
     output_path: str
-        The output folder set in ALM.ini
+        The folder with the results of the normal run, its Run.csv and the folders of the scenarios
     scenarios: List[Scenario]
         The scenarios that were run
 
@@ -209,7 +209,9 @@ def create_comparison(output_path: str, scenarios: List[Scenario]) -> Path:
     comparison = comparison_to_frame(results_by_run)
     comparison.to_csv(Path(output_path) / COMPARISON_FILE, index=False, encoding="utf-8-sig")
     descriptions = {scenario.name: scenario.description() for scenario in scenarios}
-    page = render_report(build_comparison_data(comparison, descriptions, reports), COMPARISON_TEMPLATE)
+    data = build_comparison_data(comparison, descriptions, reports)
+    data["run"] = describe_run(Path(output_path))
+    page = render_report(data, COMPARISON_TEMPLATE)
     page_path = Path(output_path) / COMPARISON_PAGE
     page_path.write_text(page, encoding="utf-8")
     logger.info(f"Comparison of the scenarios saved to {page_path}")

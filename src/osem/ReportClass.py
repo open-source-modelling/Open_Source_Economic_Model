@@ -18,9 +18,13 @@ logger = get_file_logger(__name__, "ALM.log")
 
 RESULTS_FILE = "Results.csv"
 POLICY_HISTORY_FILE = "UL_Policy_History.csv"
+# The same file as it is kept in the folder of a run
+POLICY_HISTORY_ZIP = "UL_Policy_History.zip"
+NEW_BONDS_FILE = "New_Bonds.csv"
 ALLOCATION_BANDS_FILE = "Allocation_Bands.csv"
 MANAGER_DECISIONS_FILE = "Manager_Decisions.csv"
 SCENARIO_FILE = "Scenario.csv"
+RUN_FILE = "Run.csv"
 REPORT_FILE = "Report.html"
 TEMPLATE_FILE = "report_template.html"
 CHART_LIBRARY_FILE = "chart.umd.js"
@@ -747,6 +751,29 @@ def render_report(data: Dict[str, Any], template_file: str = TEMPLATE_FILE) -> s
     return template.replace("__REPORT_DATA__", report_data).replace("__CHART_LIBRARY__", chart_library)
 
 
+def describe_run(output_path: Path) -> str:
+    """
+    Say which run and which code gave the results in a folder, for the line below the title.
+
+    Parameters
+    ----------
+    output_path: Path
+        The folder that holds Run.csv
+
+    Returns
+    -------
+    str
+        The run, the version and the commit, or the start of the checksum of the code where Git could
+        not name a commit. Ex. "Run 2026-12-27_210145, OSEM 0.1.0, commit b466939"
+    """
+    run = pd.read_csv(output_path / RUN_FILE, dtype=str, keep_default_na=False).iloc[0]
+    if run["Commit"]:
+        code = f"commit {run['Commit'][:7]}" + ("" if run["Uncommitted_Changes"] == "0" else " with uncommitted changes")
+    else:
+        code = f"code checksum {run['Code_Checksum'][:12]}"
+    return f"Run {run['Run']}, OSEM {run['OSEM_Version']}, {code}"
+
+
 def create_report(output_path: str) -> Path:
     """
     Write Report.html from the results saved in the output folder. Only reads those files, so a
@@ -755,8 +782,8 @@ def create_report(output_path: str) -> Path:
     Parameters
     ----------
     output_path: str
-        The folder that holds Results.csv, Allocation_Bands.csv, Manager_Decisions.csv and
-        Scenario.csv, and UL_Policy_History.csv for a unit_linked run
+        The folder that holds Results.csv, Allocation_Bands.csv, Manager_Decisions.csv, Scenario.csv
+        and Run.csv, and for a unit_linked run UL_Policy_History.csv, which can also be zipped
 
     Returns
     -------
@@ -770,7 +797,10 @@ def create_report(output_path: str) -> Path:
     # Read only for a unit_linked run, as a cashflow run can leave an older history file in the folder
     history = pd.DataFrame()
     if _is_unit_linked(results):
-        history = pd.read_csv(output_folder / POLICY_HISTORY_FILE, keep_default_na=False)
+        history_path = output_folder / POLICY_HISTORY_FILE
+        if not history_path.exists():
+            history_path = output_folder / POLICY_HISTORY_ZIP
+        history = pd.read_csv(history_path, keep_default_na=False)
 
     bands = get_allocation_bands(str(output_folder / ALLOCATION_BANDS_FILE))
     # Without keep_default_na=False, a decision without a reason would have the reason "nan"
@@ -779,6 +809,7 @@ def create_report(output_path: str) -> Path:
     # The file has the one scenario of the run, or no rows for the normal run
     scenarios = list(get_scenarios(str(output_folder / SCENARIO_FILE), projection_dates).values())
     data = build_report_data(results, history, bands, decisions, scenarios[0] if scenarios else None)
+    data["run"] = describe_run(output_folder)
     for band in data["bands"]:
         if band["breach_years"]:
             logger.warning("Allocation band on %s breached in %s", band["name"], ", ".join(map(str, band["breach_years"])))

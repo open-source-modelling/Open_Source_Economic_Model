@@ -31,6 +31,7 @@ class Configuration:
     input_unit_linked_new_business: str
     input_unit_linked_fund: str
     output_path: str
+    runs_path: str
 
     def __init__(self) -> None:
         self.base_folder: str = ""
@@ -64,3 +65,4 @@ class Configuration:
         self.input_unit_linked_new_business: str = ""
         self.input_unit_linked_fund: str = ""
         self.output_path: str = ""
+        self.runs_path: str = ""

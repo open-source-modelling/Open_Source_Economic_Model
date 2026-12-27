@@ -110,6 +110,7 @@ def get_configuration(ini_file: str, op_sys: Any = os, config_parser: Optional[c
 
         output_path = op_sys.path.join(configuration.base_folder, inp["output_path"])
         configuration.output_path = output_path
+        configuration.runs_path = op_sys.path.join(configuration.base_folder, inp["runs_path"])
         
     return configuration
 

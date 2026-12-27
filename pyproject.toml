@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "osem"
-version = "0.1.0"
+dynamic = ["version"]  # From src/osem/__init__.py
 description = "Open-Source Economic Model — asset-liability management proof-of-concept"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -27,6 +27,9 @@ dev = [
 
 [project.scripts]
 osem = "osem.main:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "osem.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
