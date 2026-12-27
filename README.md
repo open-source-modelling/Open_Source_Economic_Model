@@ -62,6 +62,7 @@ These files in `Input/` steer the trading and the new business:
 | --- | --- |
 | `Allocation_Bands.csv` | Minimum and maximum weight of an asset class or sector, as a share of the invested assets |
 | `New_Corporate_Bonds.csv`, `New_Government_Bonds.csv` | Term and coupons a year of the newly issued bonds that the model can buy |
+| `Unit_Linked_Fund.csv` | Fees, lapse rate, premium growth and guaranteed rate of the unit-linked policies. The guarantees are tracked but not paid yet |
 | `Unit_Linked_New_Business.csv` | Policies sold every year in `unit_linked` mode |
 | `Cashflow_New_Business.csv` | Premium and payment for new business every year in `cashflow` mode, both 0 for now |
 

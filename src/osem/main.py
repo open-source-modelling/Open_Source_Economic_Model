@@ -489,6 +489,12 @@ def main() -> None:
     ini_out["UL new business reserve"] = [0.0 if use_unit_linked else None]
     ini_out["New business premium cash flow"] = [None]
     ini_out["New business payment cash flow"] = [None]
+    ini_out["UL guaranteed value"] = [
+        ul_ptf.total_guaranteed_value(ul_gv_df, settings.modelling_date) if ul_ptf is not None else None
+    ]
+    ini_out["UL guarantee shortfall"] = [
+        ul_ptf.guarantee_shortfall(ul_mv_df, ul_gv_df, settings.modelling_date) if ul_ptf is not None else None
+    ]
     
     summary_df = pd.DataFrame(data = ini_out, index=[settings.modelling_date]) 
 
@@ -668,7 +674,7 @@ def main() -> None:
 
         if use_unit_linked:
             assert ul_ptf is not None and ul_fund is not None and society is not None
-            logger.info("Process unit-linked period (capitalize, premiums, fees, mortality, lapse)")
+            logger.info("Process unit-linked period (capitalize, premiums, guarantees, fees, mortality, lapse)")
             ul_mv_df, ul_gv_df, ul_premium_df, ul_cfs, ul_exits = process_unit_linked_period(
                 current_date=current_date,
                 previous_date=previous_date,
@@ -743,6 +749,13 @@ def main() -> None:
             summary_df.loc[current_date, "UL new business premium cash flow"] = initial_premium
             summary_df.loc[current_date, "UL new policies"] = len(new_policies)
             summary_df.loc[current_date, "UL new business reserve"] = nb_reserve
+            # Not paid to anyone yet: what the guarantees promise, and how far that is above the policies' MV
+            summary_df.loc[current_date, "UL guaranteed value"] = ul_ptf.total_guaranteed_value(
+                ul_gv_df, current_date
+            ) + ul_ptf.total_guaranteed_value(nb_tables.gv, current_date)
+            summary_df.loc[current_date, "UL guarantee shortfall"] = ul_ptf.guarantee_shortfall(
+                ul_mv_df, ul_gv_df, current_date
+            ) + ul_ptf.guarantee_shortfall(nb_tables.mv, nb_tables.gv, current_date)
 
         # Matured bonds have no remaining flows and reprice to zero; close them so trade()
         # does not keep scaling units of positions that no longer exist.

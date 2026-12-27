@@ -1449,23 +1449,15 @@ def new_business_rng(random_seed: int, proj_period: int) -> random.Random:
     return random.Random(f"new business {random_seed} {proj_period}")
 
 
-def capitalize_policies(
-    mv_df: pd.DataFrame,
-    gv_df: pd.DataFrame,
-    policies: Dict[int, UnitLinkedPolicy],
-    current_date: dt.date,
-    portfolio_return: float) -> tuple[pd.DataFrame, pd.DataFrame]:
+def capitalize_policies(mv_df: pd.DataFrame, current_date: dt.date, portfolio_return: float) -> pd.DataFrame:
     """
-    Capitalize active policy MV (and GV if guaranteed) by the period portfolio return.
+    Capitalize active policy MV by the period portfolio return. The guaranteed value does not
+    follow the portfolio (see grow_guarantees).
 
     Parameters
     ----------
     mv_df: pd.DataFrame
         Market-value state matrix.
-    gv_df: pd.DataFrame
-        Guaranteed-value state matrix.
-    policies: dict[int, UnitLinkedPolicy]
-        Static policy metadata including is_guaranteed.
     current_date: date
         Current modelling date column.
     portfolio_return: float
@@ -1473,17 +1465,13 @@ def capitalize_policies(
 
     Returns
     -------
-    tuple[pd.DataFrame, pd.DataFrame]
-        Updated mv_df and gv_df.
+    pd.DataFrame
+        Updated mv_df.
     """
-    factor = 1.0 + portfolio_return
     # One operation per column, not one .loc write per policy: the per-policy arithmetic is the
     # same, so the values are identical, but a cell-by-cell write costs a full pandas lookup each
-    mv_df[current_date] = mv_df[current_date] * factor
-    # Only capitalize GV if the policy is guaranteed
-    guaranteed = np.fromiter((policies[policy_id].is_guaranteed for policy_id in gv_df.index), dtype=bool, count=len(gv_df.index))
-    gv_df.loc[guaranteed, current_date] = gv_df.loc[guaranteed, current_date] * factor
-    return mv_df, gv_df
+    mv_df[current_date] = mv_df[current_date] * (1.0 + portfolio_return)
+    return mv_df
 
 
 def apply_premiums(
@@ -1521,6 +1509,48 @@ def apply_premiums(
     premium_df.loc[mv_df.index, current_date] = gross
     mv_df[current_date] = mv_df[current_date] + (gross - entry)
     return mv_df, premium_df, running_total(gross), running_total(entry)
+
+
+def grow_guarantees(
+    gv_df: pd.DataFrame,
+    premium_df: pd.DataFrame,
+    policies: Dict[int, UnitLinkedPolicy],
+    fund: UnitLinkedFund,
+    current_date: dt.date,
+    time: float,
+) -> pd.DataFrame:
+    """
+    Grow the GV of the guaranteed policies by the guaranteed rate, and add the premium of the
+    period after the entry fee. The portfolio return and the admin fee do not change GV, so the
+    promise to the customer holds when markets fall. Runs after apply_premiums, which sets the
+    premium of the period.
+
+    Parameters
+    ----------
+    gv_df: pd.DataFrame
+        Guaranteed-value state matrix.
+    premium_df: pd.DataFrame
+        Premium state matrix, with the gross premium of the period, for the same policies as gv_df.
+    policies: dict[int, UnitLinkedPolicy]
+        Static policy metadata including is_guaranteed.
+    fund: UnitLinkedFund
+        Fund parameters (guaranteed_rate, entry_fee).
+    current_date: date
+        Current modelling date column.
+    time: float
+        Elapsed year fraction for the period.
+
+    Returns
+    -------
+    pd.DataFrame
+        Updated gv_df. The policies without a guarantee keep their GV of 0.
+    """
+    guaranteed = np.fromiter((policies[policy_id].is_guaranteed for policy_id in gv_df.index), dtype=bool, count=len(gv_df.index))
+    gross = premium_df.loc[guaranteed, current_date]
+    net = gross - gross * fund.entry_fee
+    growth = (1.0 + fund.guaranteed_rate) ** time
+    gv_df.loc[guaranteed, current_date] = gv_df.loc[guaranteed, current_date] * growth + net
+    return gv_df
 
 
 def apply_admin_fees(
@@ -1760,7 +1790,7 @@ def process_unit_linked_period(
     rng: Optional[random.Random] = None
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, Dict[str, float], List[PolicyExit]]:
     """
-    Run one unit-linked period: carry forward, capitalize, premiums, fees, mortality, lapse.
+    Run one unit-linked period: carry forward, capitalize, premiums, guarantees, fees, mortality, lapse.
 
     Parameters
     ----------
@@ -1807,14 +1837,13 @@ def process_unit_linked_period(
         rng = random.Random(random_seed + proj_period)
 
     reserve_before_return = sum_series(mv_df[current_date])
-    mv_df, gv_df = capitalize_policies(
-        mv_df, gv_df, policies, current_date, portfolio_return
-    )
+    mv_df = capitalize_policies(mv_df, current_date, portfolio_return)
     return_credited = sum_series(mv_df[current_date]) - reserve_before_return
 
     mv_df, premium_df, gross_premium, entry_fee = apply_premiums(
         mv_df, premium_df, fund, current_date, time
     )
+    gv_df = grow_guarantees(gv_df, premium_df, policies, fund, current_date, time)
     mv_df, admin_fee = apply_admin_fees(mv_df, fund, current_date, time)
 
     mv_before_mortality = mv_df

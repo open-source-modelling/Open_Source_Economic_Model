@@ -11,6 +11,7 @@ def sample_fund() -> UnitLinkedFund:
         admin_fee=0.005,
         entry_fee=0.02,
         premium_growth=0.02,
+        guaranteed_rate=0.01,
     )
 
 
@@ -20,6 +21,7 @@ def test_construct(sample_fund: UnitLinkedFund) -> None:
     assert sample_fund.admin_fee == 0.005
     assert sample_fund.entry_fee == 0.02
     assert sample_fund.premium_growth == 0.02
+    assert sample_fund.guaranteed_rate == 0.01
 
 
 def test_invalid_lapse_rate() -> None:
@@ -30,6 +32,7 @@ def test_invalid_lapse_rate() -> None:
             admin_fee=0.005,
             entry_fee=0.02,
             premium_growth=0.02,
+            guaranteed_rate=0.01,
         )
 
 
@@ -41,4 +44,18 @@ def test_negative_premium_growth() -> None:
             admin_fee=0.005,
             entry_fee=0.02,
             premium_growth=-0.01,
+            guaranteed_rate=0.01,
+        )
+
+
+@pytest.mark.parametrize("rate", [-0.01, 1.5, float("nan")])
+def test_invalid_guaranteed_rate(rate: float) -> None:
+    with pytest.raises(ValueError, match="Guaranteed rate"):
+        UnitLinkedFund(
+            fund_id=1,
+            lapse_rate=0.03,
+            admin_fee=0.005,
+            entry_fee=0.02,
+            premium_growth=0.02,
+            guaranteed_rate=rate,
         )

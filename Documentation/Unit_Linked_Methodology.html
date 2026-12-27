@@ -466,7 +466,7 @@
         </div>
         <div class="concept-card">
           <h4>Guaranteed value (GV)</h4>
-          <p>Optional floor tracked when <code>Is_Guaranteed = 1</code>. Capitalized at the same rate <em>r</em> in MVP, but not used in any payout: a policy is always paid its MV. Guarantee mechanics can be extended later.</p>
+          <p>Promise to the customer, tracked when <code>Is_Guaranteed = 1</code>. It grows at the fixed <code>Guaranteed_Rate</code> plus the net premiums, not with the market. It is not used in any payout yet: a policy is always paid its MV.</p>
         </div>
         <div class="concept-card">
           <h4>Single pool</h4>
@@ -533,10 +533,10 @@
           <tr><td>Policy_ID</td><td>int</td><td>1001</td><td>Unique policy identifier</td></tr>
           <tr><td>Birth_Date</td><td>dd/mm/yyyy</td><td>15/03/1970</td><td>For age-based mortality lookup</td></tr>
           <tr><td>Is_Female</td><td>0 / 1</td><td>1</td><td>Selects male or female mortality column</td></tr>
-          <tr><td>Is_Guaranteed</td><td>0 / 1</td><td>0</td><td>Whether GV is tracked and capitalized</td></tr>
+          <tr><td>Is_Guaranteed</td><td>0 / 1</td><td>0</td><td>Whether the policy has a guarantee, so that GV is tracked</td></tr>
           <tr><td>Premium</td><td>float</td><td>5000</td><td>Annual premium (grows each period)</td></tr>
           <tr><td>MV</td><td>float</td><td>120000</td><td>Opening account value</td></tr>
-          <tr><td>GV</td><td>float</td><td>0</td><td>Opening guaranteed value (0 if not guaranteed)</td></tr>
+          <tr><td>GV</td><td>float</td><td>0</td><td>Opening guaranteed value (has to be 0 if not guaranteed)</td></tr>
         </tbody>
       </table>
 
@@ -549,6 +549,7 @@
           <tr><td>Admin_Fee</td><td>0.005</td><td>Annual fee as proportion of MV → company_account</td></tr>
           <tr><td>Entry_Fee</td><td>0.02</td><td>Fixed % of gross premium → company_account</td></tr>
           <tr><td>Premium_Growth</td><td>0.02</td><td>Annual growth rate applied to premium (via time_frac)</td></tr>
+          <tr><td>Guaranteed_Rate</td><td>0.02</td><td>Annual growth rate of every guaranteed value (via time_frac), from 0 to 1</td></tr>
         </tbody>
       </table>
 
@@ -667,16 +668,17 @@
 
       <div class="formula-card">
         <span class="step-num">1</span><h4>Capitalize</h4>
-        <div class="formula">MV ← MV × (1 + r) &nbsp;&nbsp;|&nbsp;&nbsp; GV ← GV × (1 + r) if guaranteed</div>
+        <div class="formula">MV ← MV × (1 + r)</div>
       </div>
       <div class="formula-card">
-        <span class="step-num">2</span><h4>Premiums and entry fee</h4>
+        <span class="step-num">2</span><h4>Premiums, entry fee and guaranteed value</h4>
         <div class="formula">gross_premium ← premium × (1 + premium_growth)<sup>time_frac</sup><br>
         entry_fee_cash ← gross_premium × entry_fee &nbsp;&nbsp;# = gross − net<br>
         net_premium ← gross_premium − entry_fee_cash<br>
         bank_account += gross_premium ; bank_account −= entry_fee_cash<br>
         company_account += entry_fee_cash<br>
-        MV += net_premium</div>
+        MV += net_premium<br>
+        GV ← GV × (1 + guaranteed_rate)<sup>time_frac</sup> + net_premium &nbsp;&nbsp;if guaranteed</div>
         <p style="font-size:0.85rem;color:var(--text-muted);margin:0.5rem 0 0"><code>bank_account</code> receives the full gross premium and pays the entry fee to <code>company_account</code>, so the fund keeps the net premium, the same amount that is added to MV.</p>
       </div>
       <div class="formula-card">
@@ -847,6 +849,8 @@
           <tr><td>Company balance</td><td>—</td><td>Company account</td><td>Level</td></tr>
           <tr><td>Policy counts</td><td>—</td><td>UL policies in force / UL deaths / UL lapses / UL new policies</td><td>Count</td></tr>
           <tr><td>Reserve of the policies sold during the run</td><td>—</td><td>UL new business reserve</td><td>Level (part of UL reserve)</td></tr>
+          <tr><td>Guaranteed value of the policies in force</td><td>—</td><td>UL guaranteed value</td><td>Level</td></tr>
+          <tr><td>Guarantees above the policies' MV, Σ max(GV − MV, 0)</td><td>—</td><td>UL guarantee shortfall</td><td>Level (0 or more)</td></tr>
         </tbody>
       </table>
     </section>

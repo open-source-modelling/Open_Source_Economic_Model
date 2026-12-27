@@ -40,6 +40,32 @@ def test_get_unit_linked_fund() -> None:
     assert fund.fund_id == 1
     assert fund.lapse_rate == 0.03
     assert fund.entry_fee == 0.02
+    assert fund.guaranteed_rate == 0.02
+
+
+@pytest.mark.parametrize("header, row, message", [
+    ("Fund_ID,Lapse_Rate,Admin_Fee,Entry_Fee,Premium_Growth", "1,0.04,0.01,0.03,0.02", "has no Guaranteed_Rate column"),
+    ("Fund_ID,Lapse_Rate,Admin_Fee,Entry_Fee,Premium_Growth,Guaranteed_Rate", "1,0.04,0.01,0.03,0.02,", "could not convert"),
+    ("Fund_ID,Lapse_Rate,Admin_Fee,Entry_Fee,Premium_Growth,Guaranteed_Rate", "1,0.04,0.01,0.03,0.02", "NoneType"),
+    ("Fund_ID,Lapse_Rate,Admin_Fee,Entry_Fee,Premium_Growth,Guaranteed_Rate", "1,0.04,0.01,0.03,0.02,2%", "could not convert"),
+    ("Fund_ID,Lapse_Rate,Admin_Fee,Entry_Fee,Premium_Growth,Guaranteed_Rate", "1,0.04,0.01,0.03,0.02,-0.01", "Guaranteed rate"),
+])
+def test_fund_with_a_wrong_guaranteed_rate_raises(tmp_path: Path, header: str, row: str, message: str) -> None:
+    path = tmp_path / "Fund.csv"
+    path.write_text(f"{header}\n{row}\n")
+    with pytest.raises(ValueError, match=f"Fund.csv.*{message}"):
+        get_unit_linked_fund(str(path))
+
+
+def test_guaranteed_value_without_a_guarantee_raises(tmp_path: Path) -> None:
+    path = tmp_path / "policies.csv"
+    path.write_text(
+        "Policy_ID,Birth_Date,Is_Female,Is_Guaranteed,Premium,MV,GV\n"
+        "1001,01/01/1980,1,1,10,100,90\n"
+        "1002,02/02/1975,0,0,20,200,150\n"
+    )
+    with pytest.raises(ValueError, match="Policy 1002 has a guaranteed value"):
+        list(get_unit_linked_policies(str(path)))
 
 
 def test_get_society() -> None:

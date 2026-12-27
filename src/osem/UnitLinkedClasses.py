@@ -21,13 +21,13 @@ class UnitLinkedPolicy:
     is_female: bool
         Sex for mortality table lookup.
     is_guaranteed: bool
-        Whether guaranteed value (GV) is tracked and capitalized.
+        Whether the policy has a guarantee, so that its guaranteed value (GV) grows every period.
     premium: float
         Opening annual premium amount.
     mv: float
         Opening account / market value.
     gv: float
-        Opening guaranteed value (0 if not guaranteed).
+        Opening guaranteed value. Has to be 0 if the policy is not guaranteed.
     """
 
     policy_id: int
@@ -47,6 +47,8 @@ class UnitLinkedPolicy:
             raise ValueError("Market value cannot be negative")
         if self.gv < 0:
             raise ValueError("Guaranteed value cannot be negative")
+        if self.gv > 0 and not self.is_guaranteed:
+            raise ValueError(f"Policy {self.policy_id} has a guaranteed value of {self.gv} but Is_Guaranteed is 0")
 
     def age_at(self, as_of: date) -> int:
         """
@@ -138,6 +140,9 @@ class UnitLinkedFund:
         Entry fee as a proportion of gross premium in [0, 1].
     premium_growth: float
         Annual premium growth rate (non-negative).
+    guaranteed_rate: float
+        Annual rate in [0, 1] at which the guaranteed value of every guaranteed policy grows. With 0
+        the promise is the opening guaranteed value plus the premiums after the entry fee. Ex. guaranteed_rate = 0.02
     """
 
     fund_id: int
@@ -145,6 +150,7 @@ class UnitLinkedFund:
     admin_fee: float
     entry_fee: float
     premium_growth: float
+    guaranteed_rate: float
 
     def __post_init__(self) -> None:
         if self.fund_id <= 0:
@@ -157,6 +163,8 @@ class UnitLinkedFund:
             raise ValueError("Entry fee must be between 0 and 1")
         if self.premium_growth < 0:
             raise ValueError("Premium growth cannot be negative")
+        if not 0 <= self.guaranteed_rate <= 1:
+            raise ValueError("Guaranteed rate must be between 0 and 1")
 
 
 def create_new_policies(
@@ -315,3 +323,43 @@ class UnitLinkedPortfolio:
             Total UL reserve.
         """
         return float(mv_df[as_of].sum())
+
+    def total_guaranteed_value(self, gv_df: pd.DataFrame, as_of: date) -> float:
+        """
+        Sum GV over all policies at as_of.
+
+        Parameters
+        ----------
+        gv_df: pd.DataFrame
+            Guaranteed-value state matrix.
+        as_of: date
+            Column date.
+
+        Returns
+        -------
+        float
+            Total guaranteed value. Policies without a guarantee have a GV of 0.
+        """
+        return float(gv_df[as_of].sum())
+
+    def guarantee_shortfall(self, mv_df: pd.DataFrame, gv_df: pd.DataFrame, as_of: date) -> float:
+        """
+        Sum the amounts by which GV is above MV at as_of: what it would cost to pay every
+        guarantee if all customers claimed on that date. A policy worth more than its guarantee
+        counts as 0, so it does not make up for the shortfall of another one.
+
+        Parameters
+        ----------
+        mv_df: pd.DataFrame
+            Market-value state matrix.
+        gv_df: pd.DataFrame
+            Guaranteed-value state matrix, with the same policies as mv_df.
+        as_of: date
+            Column date.
+
+        Returns
+        -------
+        float
+            Total shortfall, 0 or more.
+        """
+        return float((gv_df[as_of] - mv_df[as_of]).clip(lower=0.0).sum())

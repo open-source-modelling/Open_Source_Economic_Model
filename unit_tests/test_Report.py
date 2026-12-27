@@ -536,11 +536,12 @@ def test_main_writes_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod
     # the purchases of new bonds and the new business of the two modes
     sector_columns = [sector_column(sector) for sector in Sector]
     columns: list[str] = results.columns.tolist()
-    assert columns[-len(sector_columns) - 10:] == [
+    assert columns[-len(sector_columns) - 12:] == [
         "Index market value", *sector_columns, "Band rebalancing sales", "Allocation bands breached",
         "New corporate bond purchases", "New government bond purchases",
         "UL new business premium cash flow", "UL new policies", "UL new business reserve",
         "New business premium cash flow", "New business payment cash flow",
+        "UL guaranteed value", "UL guarantee shortfall",
     ]
     assert all(results[column].notna().all() for column in sector_columns)
     for column in ("New corporate bond purchases", "New government bond purchases"):
@@ -677,6 +678,44 @@ def test_main_writes_report_without_policies(tmp_path: Path, monkeypatch: pytest
     assert data["policies_total"] == 0
     assert data["paid_out"] == 0.0
     assert all(check["passed"] for check in data["checks"])
+
+
+def test_main_records_the_guarantees_without_changing_anything_else(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    guarantee_columns = ["UL guaranteed value", "UL guarantee shortfall"]
+    runs = {}
+    # No policy guaranteed, then every policy guaranteed its value, and then ten times its value
+    for multiple in (0, 1, 10):
+        folder = tmp_path / str(multiple)
+        folder.mkdir()
+        _set_up_run(folder, monkeypatch, "unit_linked")
+        file = folder / FIXTURE_INPUT / "Unit_Linked_Policies.csv"
+        policies = pd.read_csv(file, encoding="utf-8-sig")
+        policies["Is_Guaranteed"] = int(multiple > 0)
+        policies["GV"] = policies["MV"] * multiple
+        policies.to_csv(file, index=False)
+        osem.main.main()
+        runs[multiple] = pd.read_csv(folder / "Output" / "Results.csv", index_col=0)
+
+    assert (runs[0][guarantee_columns] == 0).all(axis=None)
+    # The policies hold 720,000 at the modelling date
+    assert runs[1][guarantee_columns].iloc[0].tolist() == [720000.0, 0.0]
+    assert runs[10][guarantee_columns].iloc[0].tolist() == [7200000.0, 6480000.0]
+    # After a year, the policies still in force have grown at the guaranteed rate of 2%, and each got
+    # its premium with 2% growth less the entry fee of 2%
+    day = runs[1].index[1]
+    history = pd.read_csv(tmp_path / "1" / "Output" / "UL_Policy_History.csv", keep_default_na=False)
+    in_force = history[(history["Date"] == day) & (history["Exit_Type"] == "")]["Policy_ID"]
+    opening = policies.set_index("Policy_ID").loc[in_force]
+    assert not opening.empty
+    grown = 1.02 ** ((date.fromisoformat(day) - date.fromisoformat(runs[1].index[0])).days / 365.25)
+    assert runs[1].loc[day, "UL guaranteed value"] == pytest.approx(
+        (opening["MV"].sum() + opening["Premium"].sum() * 0.98) * grown
+    )
+    # The guarantees are recorded, but they are not paid yet
+    for multiple in (1, 10):
+        pd.testing.assert_frame_equal(
+            runs[multiple].drop(columns=guarantee_columns), runs[0].drop(columns=guarantee_columns), check_exact=True
+        )
 
 
 def _run_with_new_business(

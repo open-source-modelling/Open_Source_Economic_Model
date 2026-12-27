@@ -65,3 +65,15 @@ def test_total_reserve(portfolio: UnitLinkedPortfolio) -> None:
     # A liquidated policy's row is dropped entirely, not zeroed in place
     mv_df = mv_df.drop(index=1001)
     assert portfolio.total_reserve(mv_df, modelling_date) == 250000.0
+
+
+def test_guaranteed_value_and_shortfall(portfolio: UnitLinkedPortfolio) -> None:
+    modelling_date = date(2023, 4, 29)
+    mv_df, gv_df, _ = portfolio.init_policy_state_to_dataframe(modelling_date)
+    assert portfolio.total_guaranteed_value(gv_df, modelling_date) == 200000.0
+    # Policy 1002 is worth 250,000, more than its guarantee
+    assert portfolio.guarantee_shortfall(mv_df, gv_df, modelling_date) == 0.0
+
+    # Policy 1001 is worth 120,000 and has no guarantee, so it does not reduce the shortfall
+    mv_df.loc[1002, modelling_date] = 170000.0
+    assert portfolio.guarantee_shortfall(mv_df, gv_df, modelling_date) == 30000.0

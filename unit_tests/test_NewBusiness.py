@@ -38,7 +38,7 @@ def _cashflow_file(tmp_path: Path, text: str) -> str:
 
 
 def _fund(entry_fee: float) -> UnitLinkedFund:
-    return UnitLinkedFund(fund_id=1, lapse_rate=0.04, admin_fee=0.01, entry_fee=entry_fee, premium_growth=0.02)
+    return UnitLinkedFund(fund_id=1, lapse_rate=0.04, admin_fee=0.01, entry_fee=entry_fee, premium_growth=0.02, guaranteed_rate=0.0)
 
 
 @pytest.mark.parametrize("ini", ["ALM.ini", "unit_tests/fixed_settings/ALM.ini", "notebooks/data/notebooks.ini"])

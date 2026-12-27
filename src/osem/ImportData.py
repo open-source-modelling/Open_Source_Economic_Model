@@ -898,7 +898,8 @@ def get_unit_linked_policies(filename: str) -> Iterator[UnitLinkedPolicy]:
     Raises
     ------
     ValueError
-        If two rows have the same policy ID.
+        If two rows have the same policy ID, or a value is not allowed (see UnitLinkedPolicy), such
+        as a GV above 0 for a policy without a guarantee.
     """
 
     with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
@@ -986,19 +987,29 @@ def get_unit_linked_fund(filename: str) -> UnitLinkedFund:
     Raises
     ------
     ValueError
-        If the file has no data row
+        If a column is missing, a value is empty, not a number or not allowed (see UnitLinkedFund),
+        or the file has no data row
     """
 
     with open(filename, mode="r", encoding="utf-8-sig") as csv_file:
         reader = csv.DictReader(csv_file)
+        check_columns(
+            reader.fieldnames,
+            ["Fund_ID", "Lapse_Rate", "Admin_Fee", "Entry_Fee", "Premium_Growth", "Guaranteed_Rate"],
+            filename,
+        )
         for row in reader:
-            return UnitLinkedFund(
-                fund_id=int(row["Fund_ID"]),
-                lapse_rate=float(row["Lapse_Rate"]),
-                admin_fee=float(row["Admin_Fee"]),
-                entry_fee=float(row["Entry_Fee"]),
-                premium_growth=float(row["Premium_Growth"]),
-            )
+            try:
+                return UnitLinkedFund(
+                    fund_id=int(row["Fund_ID"]),
+                    lapse_rate=float(row["Lapse_Rate"]),
+                    admin_fee=float(row["Admin_Fee"]),
+                    entry_fee=float(row["Entry_Fee"]),
+                    premium_growth=float(row["Premium_Growth"]),
+                    guaranteed_rate=float(row["Guaranteed_Rate"]),
+                )
+            except (TypeError, ValueError) as error:  # A row that is cut short gives None, a TypeError
+                raise ValueError(f"{filename}: {error}") from None
     raise ValueError(f"No fund row found in {filename}")
 
 

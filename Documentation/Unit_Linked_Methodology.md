@@ -14,7 +14,7 @@ asset side:
 time_frac = (current_date − previous_date).days / 365.25
 ```
 
-Fund parameters (`premium_growth`, `admin_fee`, `lapse_rate`) and mortality rates `q` are defined
+Fund parameters (`premium_growth`, `guaranteed_rate`, `admin_fee`, `lapse_rate`) and mortality rates `q` are defined
 on an annual basis and converted to the elapsed period using `time_frac` (see formulas below). The
 portfolio return `r` is not an annual rate. It is already the return of the whole period.
 
@@ -43,8 +43,8 @@ Both fees are paid out of `bank_account` before trading, and `company_account` i
 
 Executed **after** portfolio mark-to-market growth and **before** `trade()`:
 
-1. Capitalize `MV` (and `GV` if guaranteed) by `(1 + r)`
-2. Grow gross premium; credit full gross to `bank_account`; move the entry fee (gross − net) from `bank_account` to `company_account`; allocate net to `MV`
+1. Capitalize `MV` by `(1 + r)`
+2. Grow gross premium; credit full gross to `bank_account`; move the entry fee (gross − net) from `bank_account` to `company_account`; allocate net to `MV`. Grow `GV` of the guaranteed policies by the guaranteed rate and add the net premium
 3. Deduct admin fee from `MV`; move it from `bank_account` to `company_account`
 4. Mortality sampling (stochastic, all active policies)
 5. Lapse sampling (stochastic, survivors only)
@@ -64,7 +64,7 @@ r = (market value after growth + dividends + coupons + repaid notionals)
 It is the `Portfolio return` in `Results.csv`. It covers the whole period, so it is applied once and
 not raised to the power `time_frac`.
 
-**Capitalize:** `MV ← MV × (1 + r)`; if guaranteed: `GV ← GV × (1 + r)`.
+**Capitalize:** `MV ← MV × (1 + r)`.
 
 **Premium and entry fee (step 2):**
 ```
@@ -81,6 +81,13 @@ MV += net_premium
 
 `bank_account` receives the full gross premium and pays the entry fee to `company_account`, so the fund
 keeps the net premium, the same amount that is added to `MV`.
+
+**Guaranteed value (step 2, policies with `Is_Guaranteed` = 1 only):**
+```
+GV ← GV × (1 + guaranteed_rate)^time_frac + net_premium
+```
+
+See [Guarantees](#guarantees).
 
 **Admin fee (period-scaled):**
 ```
@@ -144,6 +151,27 @@ policy. The same set is sold each time. A file with only the header row sells no
 - **Random draws:** the policies sold during the run have their own random sequence, derived from
   `random_seed`. So selling new policies does not change which of the opening policies die or lapse.
 
+## Guarantees
+
+A policy with `Is_Guaranteed` = 1 in `Unit_Linked_Policies.csv` starts with the guaranteed value in its
+`GV` column. Every other policy must have a `GV` of 0, or the run stops.
+
+- **`Guaranteed_Rate`** in `Unit_Linked_Fund.csv` is the fixed yearly growth of every guaranteed value,
+  from 0 to 1. With 0.02 the promise grows by 2% a year. With 0 it is the opening `GV` plus the net premiums.
+- **It does not depend on the market.** The portfolio return and the admin fee change `MV` but not `GV`, so
+  `GV` can be above `MV` after a fall in the market or years of low returns.
+- **It is not paid yet.** On death and lapse the customer still receives `MV`. The results show the
+  guarantees in two columns, and no other column depends on them.
+
+```
+UL guaranteed value    = sum(GV)
+UL guarantee shortfall = sum(max(GV − MV, 0))
+```
+
+Both cover all policies in force at the date, after the deaths and lapses of the period. The shortfall is
+what the guarantees would cost if every customer claimed on that date. A policy worth more than its
+guarantee counts as 0 and does not make up for another one.
+
 ## Random seed
 
 `Parameters.csv` includes `random_seed` (integer). Same seed and inputs produce identical
@@ -171,6 +199,8 @@ so seeds that are close to each other do not share numbers there.
 | Company balance | — | Company account | Level |
 | Policy counts | — | UL policies in force / UL deaths / UL lapses / UL new policies | Count |
 | Reserve of the policies sold during the run | — | UL new business reserve (part of UL reserve) | Level |
+| Guaranteed value of the policies in force | — | UL guaranteed value | Level |
+| Guarantees above the policies' MV | — | UL guarantee shortfall | Level (0 or more) |
 
 Every column covers all policies, including those sold during the run.
 
@@ -186,5 +216,5 @@ Every column covers all policies, including those sold during the run.
 ## Out of scope (MVP)
 
 Sales that change from year to year, separate lapse rates or fees for new policies, selling costs,
-lifecycle fund migration, full DCF `RESERVE()`, morbidity/retirement tables,
+payment of the guaranteed value, a separate guaranteed rate for each policy, lifecycle fund migration, full DCF `RESERVE()`, morbidity/retirement tables,
 multi-fund asset buckets, company account payouts to shareholders.

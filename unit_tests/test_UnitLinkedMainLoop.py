@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date
 import random
 
@@ -9,6 +10,7 @@ from osem.SocietyClass import Society
 from osem.MainLoop import (
     capitalize_policies,
     apply_premiums,
+    grow_guarantees,
     apply_admin_fees,
     apply_mortality,
     apply_lapse,
@@ -48,6 +50,7 @@ def fund() -> UnitLinkedFund:
         admin_fee=0.005,
         entry_fee=0.02,
         premium_growth=0.02,
+        guaranteed_rate=0.01,
     )
 
 
@@ -65,19 +68,55 @@ def _state(previous: date, policies: dict[int, UnitLinkedPolicy])-> tuple[pd.Dat
     return mv, gv, prem
 
 
-def test_capitalize_policies(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund)-> None:
+def test_capitalize_policies(policies: dict[int, UnitLinkedPolicy])-> None:
     previous = date(2023, 4, 29)
     current = date(2024, 4, 28)
-    mv, gv, _ = _state(previous, policies)
+    mv, _, _ = _state(previous, policies)
     mv[current] = mv[previous]
-    gv[current] = gv[previous]
 
-    mv, gv = capitalize_policies(mv, gv, policies, current, portfolio_return=0.05)
+    mv = capitalize_policies(mv, current, portfolio_return=0.05)
 
     assert mv.loc[1, current] == pytest.approx(105000.0)
     assert mv.loc[2, current] == pytest.approx(210000.0)
-    assert gv.loc[1, current] == pytest.approx(0.0)
-    assert gv.loc[2, current] == pytest.approx(157500.0)
+
+
+def test_grow_guarantees(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund)-> None:
+    previous = date(2023, 4, 29)
+    current = date(2023, 10, 29)
+    _, gv, prem = _state(previous, policies)
+    gv[current] = gv[previous]
+    prem[current] = prem[previous]
+
+    gv = grow_guarantees(gv, prem, policies, fund, current, 0.5)
+
+    # Policy 1 has no guarantee, so its premium does not give it one
+    assert gv.loc[1, current] == 0.0
+    # Half a year at 1%, and a premium of 2,000 less the entry fee of 2%
+    assert gv.loc[2, current] == pytest.approx(150000.0 * 1.01 ** 0.5 + 1960.0)
+    assert gv.loc[2, previous] == 150000.0
+
+
+def test_two_periods_with_a_crash_match_a_hand_calculation(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund)-> None:
+    # Nobody dies or lapses, so both policies stay for both years
+    safe = Society(mortality_male=pd.Series([0.0] * 121), mortality_female=pd.Series([0.0] * 121))
+    fund = replace(fund, lapse_rate=0.0)
+    dates = [date(2023, 4, 29), date(2024, 4, 28), date(2025, 4, 28)]
+    mv, gv, prem = _state(dates[0], policies)
+    for period, portfolio_return in enumerate((0.05, -0.3)):
+        mv, gv, prem, _, _ = process_unit_linked_period(
+            current_date=dates[period + 1], previous_date=dates[period], portfolio_return=portfolio_return, time=1.0,
+            mv_df=mv, gv_df=gv, premium_df=prem, policies=policies, fund=fund, society=safe,
+            random_seed=42, proj_period=period,
+        )
+
+    # Policy 2: net premiums of 2000 x 1.02 x 0.98 = 1999.2 and 2000 x 1.02^2 x 0.98 = 2039.184
+    assert mv.loc[2, dates[1]] == pytest.approx((200000.0 * 1.05 + 1999.2) * 0.995)
+    assert gv.loc[2, dates[1]] == pytest.approx(150000.0 * 1.01 + 1999.2)
+    assert mv.loc[2, dates[2]] == pytest.approx((210939.204 * 0.7 + 2039.184) * 0.995)
+    assert gv.loc[2, dates[2]] == pytest.approx(153499.2 * 1.01 + 2039.184)
+    # The crash takes the policy below its guarantee, which itself does not fall
+    assert mv.loc[2, dates[2]] < gv.loc[2, dates[1]] < gv.loc[2, dates[2]]
+    assert (gv.loc[1] == 0.0).all()
 
 
 def test_apply_premiums(policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund)-> None:
@@ -375,16 +414,14 @@ def test_record_policy_history_keeps_exited_policy(policies: dict[int, UnitLinke
     assert by_policy[2]["Is_Guaranteed"] is True
 
 
-# The per-policy loops that capitalize_policies, apply_premiums and apply_admin_fees used before
-# they were rewritten as whole-column operations. Kept here as the reference: the column versions
+# Per-policy loops for capitalize_policies, apply_premiums, grow_guarantees and apply_admin_fees,
+# which work on whole columns. Kept here as the reference: the column versions
 # must give bit-identical values and totals, not just close ones.
-def _loop_capitalize_policies(mv_df: pd.DataFrame, gv_df: pd.DataFrame, policies: dict[int, UnitLinkedPolicy], current_date: date, portfolio_return: float)-> tuple[pd.DataFrame, pd.DataFrame]:
+def _loop_capitalize_policies(mv_df: pd.DataFrame, current_date: date, portfolio_return: float)-> pd.DataFrame:
     factor = 1.0 + portfolio_return
     for policy_id in sorted(mv_df.index):
         mv_df.loc[policy_id, current_date] = float(mv_df[current_date].loc[policy_id]) * factor
-        if policies[policy_id].is_guaranteed:
-            gv_df.loc[policy_id, current_date] = float(gv_df[current_date].loc[policy_id]) * factor
-    return mv_df, gv_df
+    return mv_df
 
 
 def _loop_apply_premiums(mv_df: pd.DataFrame, premium_df: pd.DataFrame, fund: UnitLinkedFund, current_date: date, time: float):
@@ -400,6 +437,16 @@ def _loop_apply_premiums(mv_df: pd.DataFrame, premium_df: pd.DataFrame, fund: Un
         gross_total += gross
         entry_total += entry
     return mv_df, premium_df, gross_total, entry_total
+
+
+def _loop_grow_guarantees(gv_df: pd.DataFrame, premium_df: pd.DataFrame, policies: dict[int, UnitLinkedPolicy], fund: UnitLinkedFund, current_date: date, time: float)-> pd.DataFrame:
+    growth = (1.0 + fund.guaranteed_rate) ** time
+    for policy_id in sorted(gv_df.index):
+        if policies[policy_id].is_guaranteed:
+            gross = float(premium_df[current_date].loc[policy_id])
+            net = gross - gross * fund.entry_fee
+            gv_df.loc[policy_id, current_date] = float(gv_df[current_date].loc[policy_id]) * growth + net
+    return gv_df
 
 
 def _loop_apply_admin_fees(mv_df: pd.DataFrame, fund: UnitLinkedFund, current_date: date, time: float)-> tuple[pd.DataFrame, float]:
@@ -419,15 +466,16 @@ def _random_book(seed: int, n: int, unsorted: bool)-> tuple[dict[int, UnitLinked
     ids = rng.sample(range(1, 10 * n), n)
     if not unsorted:
         ids.sort()
+    guaranteed = {pid: rng.random() < 0.3 for pid in ids}
     policies = {
         pid: UnitLinkedPolicy(
             policy_id=pid,
             birth_date=date(1950 + rng.randrange(50), 1 + rng.randrange(12), 1 + rng.randrange(28)),
             is_female=rng.random() < 0.5,
-            is_guaranteed=rng.random() < 0.3,
+            is_guaranteed=guaranteed[pid],
             premium=rng.uniform(0.0, 10000.0),
             mv=rng.uniform(0.0, 500000.0),
-            gv=rng.uniform(0.0, 400000.0),
+            gv=rng.uniform(0.0, 400000.0) if guaranteed[pid] else 0.0,
         )
         for pid in ids
     }
@@ -441,14 +489,13 @@ def _random_book(seed: int, n: int, unsorted: bool)-> tuple[dict[int, UnitLinked
 
 @pytest.mark.parametrize("seed, n, unsorted", [(1, 0, False), (2, 1, False), (3, 500, False), (4, 500, True)])
 def test_column_policy_steps_match_the_per_policy_loops_exactly(seed: int, n: int, unsorted: bool)-> None:
-    fund = UnitLinkedFund(fund_id=1, lapse_rate=0.03, admin_fee=0.0123, entry_fee=0.0371, premium_growth=0.0217)
+    fund = UnitLinkedFund(fund_id=1, lapse_rate=0.03, admin_fee=0.0123, entry_fee=0.0371, premium_growth=0.0217, guaranteed_rate=0.0123)
     time = 366 / 365.25
     policies, mv, gv, prem, t1 = _random_book(seed, n, unsorted)
 
-    mv_new, gv_new = capitalize_policies(mv.copy(), gv.copy(), policies, t1, 0.0457)
-    mv_old, gv_old = _loop_capitalize_policies(mv.copy(), gv.copy(), policies, t1, 0.0457)
+    mv_new = capitalize_policies(mv.copy(), t1, 0.0457)
+    mv_old = _loop_capitalize_policies(mv.copy(), t1, 0.0457)
     pd.testing.assert_frame_equal(mv_new, mv_old, check_exact=True)
-    pd.testing.assert_frame_equal(gv_new, gv_old, check_exact=True)
 
     mv_new, prem_new, gross_new, entry_new = apply_premiums(mv_new, prem.copy(), fund, t1, time)
     mv_old, prem_old, gross_old, entry_old = _loop_apply_premiums(mv_old, prem.copy(), fund, t1, time)
@@ -456,6 +503,10 @@ def test_column_policy_steps_match_the_per_policy_loops_exactly(seed: int, n: in
     pd.testing.assert_frame_equal(prem_new, prem_old, check_exact=True)
     assert gross_new == gross_old
     assert entry_new == entry_old
+
+    gv_new = grow_guarantees(gv.copy(), prem_new, policies, fund, t1, time)
+    gv_old = _loop_grow_guarantees(gv.copy(), prem_old, policies, fund, t1, time)
+    pd.testing.assert_frame_equal(gv_new, gv_old, check_exact=True)
 
     mv_new, admin_new = apply_admin_fees(mv_new, fund, t1, time)
     mv_old, admin_old = _loop_apply_admin_fees(mv_old, fund, t1, time)
