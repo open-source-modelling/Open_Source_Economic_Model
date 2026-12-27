@@ -33,14 +33,17 @@ pip install -e .
 python -m osem.main   # or just: osem
 ```
 
-Then open `Output/Report.html` in a browser to see the results.
+The example runs the model six times, once without a scenario and once for each of its five [scenarios](#try-bad-market-years). This takes a few minutes. Then open these files in a browser:
+
+- `Output/Report.html`: the results of the run without a scenario
+- `Output/Scenario_Comparison.html`: a comparison of all six runs
 
 The example in `Input/` is a fictional life insurer whose assets start at 107% of its liabilities:
 
 | | What it holds | Value |
 | --- | --- | --- |
 | **Assets** | 376 government bonds, 201 corporate bonds, 417 equities, 15 total return indices and 30m in cash | about 197m |
-| **Liabilities** | 35,703 unit-linked policies | about 184m |
+| **Liabilities** | 35,703 unit-linked policies, one in five with a guarantee that grows by 2% a year | about 184m |
 | **New business** | 100 new policies a year | about 0.5m a year |
 
 ## Settings
