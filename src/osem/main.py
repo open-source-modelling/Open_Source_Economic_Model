@@ -23,7 +23,7 @@ from osem.ManagerClass import (
     decisions_to_frame,
     manager_limits,
 )
-from osem.ScenarioClass import ALL_SCENARIOS, NORMAL_RUN, Scenario, ScenarioYear, scenario_to_frame
+from osem.ScenarioClass import ALL_SCENARIOS, NORMAL_RUN, POLICY_COLUMNS, Scenario, ScenarioYear, scenario_to_frame
 from osem.SectorClass import Sector, sector_column
 from osem.SettingsClasses import Settings
 from osem.LiabilityClasses import NewBusinessCashFlow
@@ -243,6 +243,56 @@ def check_inputs(conf: Configuration, settings: Settings, dates_of_interest: pd.
     else:
         get_liability(conf.input_liability_cashflow, modelling_date)
         get_cashflow_new_business(conf.input_cashflow_new_business)
+
+
+def check_policy_stresses(conf: Configuration, settings: Settings, scenarios: Dict[str, Scenario]) -> None:
+    """
+    Check the lapse and mortality changes of the scenarios against the other inputs, so that a wrong
+    one stops the run before anything is calculated or saved. In unit_linked mode this covers every
+    scenario in the file, and in cashflow mode, which has no policies, only those that will be run.
+
+    Parameters
+    ----------
+    conf: Configuration
+        The names of the input files
+    settings: Settings
+        The run parameters
+    scenarios: Dict[str, Scenario]
+        The scenarios by name
+
+    Returns
+    -------
+    None
+
+    Raises
+    ------
+    ValueError
+        If a scenario brings the lapse rate below 0 or above 1, or changes the lapses or deaths of
+        a run without policies
+    """
+    if settings.liability_mode != "unit_linked":
+        for name, scenario in scenarios.items():
+            changed = [
+                column for column in POLICY_COLUMNS if any(year.changes()[column] for year in scenario.years.values())
+            ]
+            if changed and settings.scenario in (name, ALL_SCENARIOS):
+                raise ValueError(
+                    f"The scenario {name} in {conf.input_scenarios} has a {' and a '.join(changed)}, but with "
+                    f"liability_mode {settings.liability_mode!r} there are no policies to lapse or die. Use "
+                    "'unit_linked', or empty these cells"
+                )
+        return
+
+    fund = get_unit_linked_fund(conf.input_unit_linked_fund)
+    for name, scenario in scenarios.items():
+        for year_end in sorted(scenario.years):
+            change = scenario.lasting_change("Lapse_Stress", year_end)
+            if not 0.0 <= round(fund.lapse_rate + change, 10) <= 1.0:
+                raise ValueError(
+                    f"The scenario {name} in {conf.input_scenarios} brings the lapse rate to "
+                    f"{fund.lapse_rate + change:.4g} on {year_end:%d/%m/%Y}: the Lapse_Rate of {fund.lapse_rate:g} in "
+                    f"{conf.input_unit_linked_fund} and every Lapse_Stress up to that date. It must be from 0 to 1"
+                )
 
 
 def list_input_files(conf: Configuration, settings: Settings, ini_file: str) -> List[str]:
@@ -814,6 +864,12 @@ def run_model(
 
         if use_unit_linked:
             assert ul_ptf is not None and ul_fund is not None and society is not None
+            # The lapse rate and the death rates of this period, for the opening and the sold policies.
+            # New objects, as the usual rates have to come back when the scenario changes them back
+            period_fund, period_society = ul_fund, society
+            if scenario is not None:
+                period_fund = ul_fund.with_lapse_stress(scenario.lasting_change("Lapse_Stress", current_date))
+                period_society = society.with_mortality_stress(scenario.lasting_change("Mortality_Stress", current_date))
             logger.info("Process unit-linked period (capitalize, premiums, guarantees, fees, mortality, lapse)")
             ul_mv_df, ul_gv_df, ul_premium_df, ul_cfs, ul_exits = process_unit_linked_period(
                 current_date=current_date,
@@ -824,8 +880,8 @@ def run_model(
                 gv_df=ul_gv_df,
                 premium_df=ul_premium_df,
                 policies=ul_policies,
-                fund=ul_fund,
-                society=society,
+                fund=period_fund,
+                society=period_society,
                 random_seed=settings.random_seed,
                 proj_period=proj_period
             )
@@ -839,8 +895,8 @@ def run_model(
                 gv_df=nb_tables.gv,
                 premium_df=nb_tables.premium,
                 policies=nb_policies,
-                fund=ul_fund,
-                society=society,
+                fund=period_fund,
+                society=period_society,
                 random_seed=settings.random_seed,
                 proj_period=proj_period,
             )
@@ -1227,6 +1283,7 @@ def main() -> None:
     scenarios = get_scenarios(conf.input_scenarios, dates_of_interest.tolist())
     logger.info("Check the other input files")
     check_inputs(conf, settings, dates_of_interest)
+    check_policy_stresses(conf, settings, scenarios)
     scenario: Optional[Scenario] = None
     if settings.scenario == ALL_SCENARIOS:
         if not scenarios:

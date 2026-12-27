@@ -922,8 +922,10 @@ def get_scenarios(filename: str, projection_dates: Sequence[date]) -> Dict[str, 
     Date (dd/mm/yyyy, the projection date on which the year ends), Equity and Total_Return_Index
     (how much the prices change in that year, instead of their usual growth: -0.3 means that they
     fall by 30%), Interest_Rate and Corporate_Spread (how much the risk-free yields and the spreads
-    of corporate bonds change, for the rest of the run: 0.01 means one percentage point). An empty
-    cell means that nothing unusual happens. A file with only the header row has no scenarios.
+    of corporate bonds change, for the rest of the run: 0.01 means one percentage point),
+    Lapse_Stress (the same for the lapse rate of the policies) and Mortality_Stress (how much the
+    death rates change, for the rest of the run: 0.15 means 15% more deaths). An empty cell means
+    that nothing unusual happens. A file with only the header row has no scenarios.
 
     A row for a date after the last projection date is left out with a warning, so that a shorter
     run can use the same file.
@@ -945,7 +947,7 @@ def get_scenarios(filename: str, projection_dates: Sequence[date]) -> Dict[str, 
     ValueError
         If a column is missing, a date or a change cannot be read or is not allowed, a scenario has
         no name or two rows for a date, a date up to the last projection date is not one itself, or
-        the changes of the interest rates or the spreads in a scenario add up to too much
+        the changes in a scenario that stay for the rest of the run add up to too much
     """
     # What happens in each scenario by date, also in a scenario of which no row is kept
     years_by_name: Dict[str, Dict[date, ScenarioYear]] = {}

@@ -1635,7 +1635,7 @@ def test_main_rejects_an_unknown_manager_mode(tmp_path: Path, monkeypatch: pytes
 
 # ---------- runs with a scenario ----------
 
-SCENARIO_HEADER = "Scenario,Date,Equity,Total_Return_Index,Interest_Rate,Corporate_Spread\n"
+SCENARIO_HEADER = "Scenario,Date,Equity,Total_Return_Index,Interest_Rate,Corporate_Spread,Lapse_Stress,Mortality_Stress\n"
 
 
 def _set_scenario(tmp_path: Path, scenario: str, rows: str) -> None:
@@ -1708,7 +1708,7 @@ def test_main_follows_the_mix_of_the_manager_in_a_scenario(tmp_path: Path, monke
     assert _asset_class_weights(results).iloc[1:10].to_numpy() == pytest.approx(np.array(mixes), abs=1e-9)
     assert results["Portfolio return"].iloc[1:].idxmin() == "2026-04-29"
     saved = (tmp_path / "Output" / "Scenario.csv").read_text(encoding="utf-8-sig")
-    assert saved == SCENARIO_HEADER + "crash,29/04/2026,-0.3,-0.3,,\n"
+    assert saved == SCENARIO_HEADER + "crash,29/04/2026,-0.3,-0.3,,,,\n"
     data = _report_data((tmp_path / "Output" / "Report.html").read_text(encoding="utf-8"))
     assert all(check["passed"] for check in data["checks"])
 
@@ -1747,6 +1747,8 @@ def test_main_runs_every_scenario_as_if_it_were_the_only_one(
     if manager:
         _follow_mixes(tmp_path, [(0.2, 0.3, 0.4, 0.1)] * 9)
     rows = "Equity crash,29/04/2026,-0.3,-0.3,,\nslump,29/04/2025,-0.5,,,\n"
+    if mode == "unit_linked":
+        rows = rows.replace("slump,29/04/2025,-0.5,,,", "slump,29/04/2025,-0.5,,,,0.4,4")
     single_runs: dict[str, dict[str, bytes]] = {}
     for scenario in ("none", "Equity crash", "slump"):
         _set_scenario(tmp_path, scenario, rows)
@@ -1915,3 +1917,81 @@ def test_main_issues_new_bonds_at_the_rates_of_a_scenario(tmp_path: Path, monkey
         base = np.asarray(curves.retrieve_rates(year, times, "Yield", 0.0), dtype=np.float64)[:, 0]
         discount = (1 + base + (0.01 if in_scenario else 0.0) + spread) ** -times
         assert coupon == pytest.approx((1 - discount[-1]) / discount.sum())
+
+
+# The rows of a policy history that say who left, when and how
+EXIT_COLUMNS = ["Date", "Policy_ID", "Exit_Type"]
+
+
+def _exits(tmp_path: Path) -> pd.DataFrame:
+    history = pd.read_csv(tmp_path / "Output" / "UL_Policy_History.csv", keep_default_na=False)
+    return history.loc[history["Exit_Type"] != "", EXIT_COLUMNS].reset_index(drop=True)
+
+
+def test_main_lets_more_customers_leave_or_die_in_a_scenario(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "unit_linked")
+    # 200 policies are sold every year, enough to see how many leave
+    new_business = tmp_path / FIXTURE_INPUT / "Unit_Linked_New_Business.csv"
+    new_business.write_text(new_business.read_text(encoding="utf-8-sig") + "40,0,0,0,10\n" * 200, encoding="utf-8")
+    rows = (
+        "run,29/04/2028,,,,,0.47,\nrun,29/04/2029,,,,,-0.47,\n"
+        "nobody dies,29/04/2024,,,,,,-1\n"
+        "nobody dies or leaves,29/04/2024,,,,,-0.03,-1\n"
+        "back at once,29/04/2028,-0.1,,,,0,0\n"
+    )
+    exits: dict[str, pd.DataFrame] = {}
+    results: dict[str, pd.DataFrame] = {}
+    for scenario in ("none", "run", "nobody dies", "nobody dies or leaves", "back at once"):
+        _set_scenario(tmp_path, scenario, rows)
+        osem.main.main()
+        exits[scenario] = _exits(tmp_path)
+        results[scenario] = pd.read_csv(tmp_path / "Output" / "Results.csv", index_col=0)
+        if scenario == "run":
+            data = _report_data((tmp_path / "Output" / "Report.html").read_text(encoding="utf-8"))
+
+    # Half of about 1,000 policies, sold early and late, leave in the year of the run
+    usual, stressed = results["none"], results["run"]
+    in_force = stressed.loc["2027-04-29", "UL policies in force"]
+    assert stressed.loc["2028-04-29", "UL lapses"] == pytest.approx(0.5 * in_force, rel=0.15)
+    assert usual.loc["2028-04-29", "UL lapses"] < 0.06 * in_force
+    assert data["scenario"] == "run: 2028 lapses +47 points; 2029 lapses \u221247 points"
+    assert all(check["passed"] for check in data["checks"])
+    # Before that year nothing is different
+    pd.testing.assert_frame_equal(stressed.loc[:"2027-04-29"], usual.loc[:"2027-04-29"])
+    # Everybody who left in another year than usual left in the year of the run, or did not leave later any more
+    merged = exits["none"].merge(exits["run"], on="Policy_ID", how="outer", suffixes=("", "_run")).fillna("")
+    changed = merged[(merged["Date"] != merged["Date_run"]) | (merged["Exit_Type"] != merged["Exit_Type_run"])]
+    assert set(changed["Date_run"]) == {"2028-04-29"} and set(changed["Exit_Type_run"]) == {"Lapse"}
+
+    assert results["nobody dies"]["UL deaths"].sum() == 0 < results["nobody dies"]["UL lapses"].sum()
+    assert exits["nobody dies or leaves"].empty
+    # Only the prices of this scenario change something
+    pd.testing.assert_frame_equal(exits["back at once"], exits["none"])
+
+
+def test_main_checks_the_lapse_rate_of_every_scenario(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "unit_linked")
+    _set_scenario(tmp_path, "none", "run,29/04/2026,,,,,0.9,\nrun,29/04/2028,,,,,0.08,\n")
+
+    with pytest.raises(ValueError, match=r"The scenario run in .*Scenarios.csv brings the lapse rate to 1.01 on 29/04/2028: the Lapse_Rate of 0.03"):
+        osem.main.main()
+    assert not list((tmp_path / "Output").iterdir())
+
+    _set_scenario(tmp_path, "none", "loyal,29/04/2026,,,,,-0.05,\n")
+    with pytest.raises(ValueError, match="brings the lapse rate to -0.02 on 29/04/2026"):
+        osem.main.main()
+
+
+def test_main_needs_policies_for_a_scenario_with_lapses_or_deaths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_up_run(tmp_path, monkeypatch, "cashflow")
+    rows = "crash,29/04/2026,-0.1,-0.1,,,0,\nrun,29/04/2026,,,,,0.3,0.1\n"
+    for scenario in ("run", "all"):
+        _set_scenario(tmp_path, scenario, rows)
+        with pytest.raises(ValueError, match="The scenario run in .* has a Lapse_Stress and a Mortality_Stress, but with liability_mode 'cashflow'"):
+            osem.main.main()
+    assert not list((tmp_path / "Output").iterdir())
+
+    # Another scenario of the same file can still be run
+    _set_scenario(tmp_path, "crash", rows)
+    osem.main.main()
+    assert (tmp_path / "Output" / "Results.csv").exists()

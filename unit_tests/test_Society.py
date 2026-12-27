@@ -33,3 +33,19 @@ def test_rejects_invalid_mortality_rate(rate: float) -> None:
     rates = pd.Series([rate], index=[65])
     with pytest.raises(ValueError, match="mortality"):
         Society(rates, rates).mortality_rate(65, is_female=True)
+
+
+def test_with_mortality_stress() -> None:
+    ages = [50, 51, 52]
+    society = Society(
+        mortality_male=pd.Series([0.01, 0.5, 1.0], index=ages), mortality_female=pd.Series([0.0, 0.02, 0.9], index=ages)
+    )
+
+    more, none = society.with_mortality_stress(0.15), society.with_mortality_stress(-1.0)
+
+    assert [more.mortality_rate(age, False) for age in ages] == pytest.approx([0.0115, 0.575, 1.0])
+    # A rate never goes above 1, also beyond the last age of the table
+    assert [more.mortality_rate(age, True) for age in (50, 51, 52, 90)] == pytest.approx([0.0, 0.023, 1.0, 1.0])
+    assert {none.mortality_rate(age, is_female) for age in ages for is_female in (False, True)} == {0.0}
+    assert society.with_mortality_stress(0.0) is society
+    assert society.mortality_rate(50, False) == 0.01

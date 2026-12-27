@@ -15,7 +15,7 @@ from osem.NewBondClasses import NewBondAssumptions
 from osem.ScenarioClass import Scenario, ScenarioYear, scenario_to_frame
 from osem.SectorClass import Sector
 
-HEADER = "Scenario,Date,Equity,Total_Return_Index,Interest_Rate,Corporate_Spread\n"
+HEADER = "Scenario,Date,Equity,Total_Return_Index,Interest_Rate,Corporate_Spread,Lapse_Stress,Mortality_Stress\n"
 DATES = [date(2027, 9, 30), date(2028, 9, 30), date(2029, 9, 30)]
 EQ1, EQ2 = "XXEQ00000014", "XXEQ00000022"
 
@@ -49,12 +49,18 @@ def test_get_scenarios(tmp_path: Path) -> None:
         "Slump and recovery,30/09/2027,,,,\n"
         "Slump and recovery,30/09/2029,1,0,,\n"
         "rates,30/09/2027,,,-0.01,0.2\n"
+        "customers,30/09/2027,,,,,0.36,-1\n"
+        "customers,30/09/2028,,,,,-0.36,5\n"
     )
 
     scenarios = get_scenarios(_file(tmp_path, rows), DATES)
 
-    assert list(scenarios) == ["crash", "Slump and recovery", "rates"]
+    assert list(scenarios) == ["crash", "Slump and recovery", "rates", "customers"]
     assert scenarios["rates"].years == {DATES[0]: ScenarioYear(interest_rate=-0.01, corporate_spread=0.2)}
+    assert scenarios["customers"].years == {
+        DATES[0]: ScenarioYear(lapse_stress=0.36, mortality_stress=-1.0),
+        DATES[1]: ScenarioYear(lapse_stress=-0.36, mortality_stress=5.0),
+    }
     assert scenarios["crash"] == Scenario("crash", {DATES[1]: ScenarioYear(equity=-0.3, total_return_index=-0.25)})
     assert scenarios["Slump and recovery"].years == {
         DATES[0]: ScenarioYear(),
@@ -84,6 +90,10 @@ def test_get_scenarios(tmp_path: Path) -> None:
     ("crash,30/09/2028,,,1,", "Interest_Rate must be from -0.2 to 0.2, where 0.01 means one percentage point, not 1.0"),
     ("crash,30/09/2028,,,,-0.25", "Corporate_Spread must be from -0.2 to 0.2"),
     ("crash,30/09/2028,,,nan,", "Interest_Rate must be a number"),
+    ("crash,30/09/2028,,,,,36,", "Lapse_Stress must be from -1 to 1, where 0.01 means one percentage point, not 36.0"),
+    ("crash,30/09/2028,,,,,-1.01,", "Lapse_Stress must be from -1 to 1"),
+    ("crash,30/09/2028,,,,,,15", "Mortality_Stress must be from -1 to 5, where 0.01 means 1%, not 15.0"),
+    ("crash,30/09/2028,,,,,,-1.5", "Mortality_Stress must be from -1 to 5"),
 ])
 def test_get_scenarios_names_the_row_with_the_mistake(tmp_path: Path, row: str, message: str) -> None:
     with pytest.raises(ValueError) as error:
@@ -104,6 +114,26 @@ def test_the_changes_of_a_rate_add_up(tmp_path: Path) -> None:
     # Both limits are allowed, and the order of the rows does not matter
     rows = "up and down,30/09/2029,,,-0.1,\nup and down,30/09/2028,,,0.13,\nup and down,30/09/2027,,,0.07,-0.2\n"
     assert len(get_scenarios(_file(tmp_path, rows), DATES)["up and down"].years) == 3
+
+
+def test_the_stresses_of_the_policies_add_up_too(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="The changes of Lapse_Stress in the scenario run add up to 1.2 on 30/09/2028.*from -1 to 1"):
+        get_scenarios(_file(tmp_path, "run,30/09/2027,,,,,0.6,\nrun,30/09/2028,,,,,0.6,\n"), DATES)
+    with pytest.raises(ValueError, match="The changes of Mortality_Stress in the scenario plague add up to -1.1 on 30/09/2029"):
+        get_scenarios(_file(tmp_path, "plague,30/09/2027,,,,,,-0.5\nplague,30/09/2029,,,,,,-0.6\n"), DATES)
+
+
+def test_lasting_change_adds_up_until_it_is_changed_back() -> None:
+    scenario = Scenario("lapses", {
+        DATES[2]: ScenarioYear(lapse_stress=-0.2),
+        DATES[0]: ScenarioYear(lapse_stress=0.07, mortality_stress=0.15),
+        DATES[1]: ScenarioYear(lapse_stress=0.13),
+    })
+
+    assert scenario.lasting_change("Lapse_Stress", date(2026, 9, 30)) == 0.0
+    assert [scenario.lasting_change("Lapse_Stress", day) for day in DATES] == [0.07, 0.2, 0.0]
+    assert [scenario.lasting_change("Mortality_Stress", day) for day in DATES] == [0.15, 0.15, 0.15]
+    assert scenario.lasting_change("Interest_Rate", DATES[2]) == 0.0
 
 
 def test_get_scenarios_requires_every_column(tmp_path: Path) -> None:
@@ -136,7 +166,7 @@ def test_get_scenarios_leaves_out_the_years_after_the_run(tmp_path: Path, caplog
 def test_a_scenario_is_the_same_after_saving(tmp_path: Path) -> None:
     scenario = Scenario("crash", {
         DATES[1]: ScenarioYear(equity=-0.3, corporate_spread=0.015),
-        DATES[0]: ScenarioYear(total_return_index=0.07, interest_rate=-0.01),
+        DATES[0]: ScenarioYear(total_return_index=0.07, interest_rate=-0.01, lapse_stress=0.36, mortality_stress=0.15),
     })
 
     scenario_to_frame(scenario).to_csv(tmp_path / "Scenario.csv", index=False, encoding="utf-8-sig")
@@ -161,6 +191,10 @@ def test_description_lists_the_years_in_order() -> None:
     assert rates.description() == (
         "2027 equities −10%, interest rates +1 point, corporate spreads −0.25 points; 2028 interest rates −3 points"
     )
+    customers = Scenario("customers", {
+        DATES[0]: ScenarioYear(lapse_stress=0.36, mortality_stress=0.15), DATES[1]: ScenarioYear(lapse_stress=-0.36),
+    })
+    assert customers.description() == "2027 lapses +36 points, deaths +15%; 2028 lapses −36 points"
     assert Scenario("quiet", {DATES[1]: ScenarioYear()}).description() == "no changes"
 
 

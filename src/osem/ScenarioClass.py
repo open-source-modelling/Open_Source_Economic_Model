@@ -1,7 +1,7 @@
 import re
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 
@@ -16,11 +16,23 @@ SCENARIO_COLUMNS: Dict[str, str] = {
     "Total_Return_Index": "total_return_index",
     "Interest_Rate": "interest_rate",
     "Corporate_Spread": "corporate_spread",
+    "Lapse_Stress": "lapse_stress",
+    "Mortality_Stress": "mortality_stress",
 }
-# The columns with a change of a price. The other ones change a rate, which is in percentage points
+# The columns with a change of a price, which is for one year only
 PRICE_COLUMNS = ("Equity", "Total_Return_Index")
-# The largest change of a rate, up or down, in one year and also over the whole run
-MAX_RATE_CHANGE = 0.2
+# The columns with a change that stays for the rest of the run, and the smallest and the largest
+# change that is allowed in one year and also in total
+LASTING_LIMITS: Dict[str, Tuple[float, float]] = {
+    "Interest_Rate": (-0.2, 0.2),
+    "Corporate_Spread": (-0.2, 0.2),
+    "Lapse_Stress": (-1.0, 1.0),
+    "Mortality_Stress": (-1.0, 5.0),
+}
+# The columns with a change in percent. The other ones are in percentage points
+PERCENT_COLUMNS = (*PRICE_COLUMNS, "Mortality_Stress")
+# The columns that only change something in a run with unit-linked policies
+POLICY_COLUMNS = ("Lapse_Stress", "Mortality_Stress")
 
 # Names that Windows does not allow for a folder
 RESERVED_FOLDER_NAMES = re.compile(r"con|prn|aux|nul|com\d|lpt\d", re.IGNORECASE)
@@ -31,6 +43,8 @@ CHANGE_NAMES: Dict[str, str] = {
     "Total_Return_Index": "indices",
     "Interest_Rate": "interest rates",
     "Corporate_Spread": "corporate spreads",
+    "Lapse_Stress": "lapses",
+    "Mortality_Stress": "deaths",
 }
 
 
@@ -38,8 +52,8 @@ CHANGE_NAMES: Dict[str, str] = {
 class ScenarioYear:
     """
     What happens in one year of a scenario. None means that nothing unusual happens to it. A price
-    grows as usual again after the year, but a change of the interest rates or the spreads stays for
-    the rest of the run, until another year changes them back.
+    grows as usual again after the year, but every other change stays for the rest of the run, until
+    another year changes it back.
 
     Parameters
     ----------
@@ -55,11 +69,19 @@ class ScenarioYear:
     corporate_spread: Optional[float]
         How much the z-spread of every corporate bond changes, also of the bonds that are issued
         from then on. Ex. corporate_spread = 0.02
+    lapse_stress: Optional[float]
+        How much the yearly lapse rate of every policy changes. Ex. lapse_stress = 0.36 for 36
+        percentage points more, so 40% instead of 4%
+    mortality_stress: Optional[float]
+        How much the death rates of every age and sex change, as a part of the rates in the
+        mortality table. Ex. mortality_stress = 0.15 for 15% more deaths
     """
     equity: Optional[float] = None
     total_return_index: Optional[float] = None
     interest_rate: Optional[float] = None
     corporate_spread: Optional[float] = None
+    lapse_stress: Optional[float] = None
+    mortality_stress: Optional[float] = None
 
     def __post_init__(self) -> None:
         for column, change in self.changes().items():
@@ -70,11 +92,11 @@ class ScenarioYear:
             if column in PRICE_COLUMNS:
                 if not -1.0 < change <= 1.0:
                     raise ValueError(f"{column} must be above -1 and at most 1, where 0.01 means 1%, not {change}")
-            elif not -MAX_RATE_CHANGE <= change <= MAX_RATE_CHANGE:
-                raise ValueError(
-                    f"{column} must be from -{MAX_RATE_CHANGE} to {MAX_RATE_CHANGE}, where 0.01 means one "
-                    f"percentage point, not {change}"
-                )
+                continue
+            lowest, highest = LASTING_LIMITS[column]
+            if not lowest <= change <= highest:
+                unit = "1%" if column in PERCENT_COLUMNS else "one percentage point"
+                raise ValueError(f"{column} must be from {lowest:g} to {highest:g}, where 0.01 means {unit}, not {change}")
 
     def changes(self) -> Dict[str, Optional[float]]:
         """
@@ -95,13 +117,16 @@ class ScenarioYear:
             "Total_Return_Index": self.total_return_index,
             "Interest_Rate": self.interest_rate,
             "Corporate_Spread": self.corporate_spread,
+            "Lapse_Stress": self.lapse_stress,
+            "Mortality_Stress": self.mortality_stress,
         }
 
 
 @dataclass(frozen=True)
 class Scenario:
     """
-    A what-if story for the markets: the years in which they do not follow their usual course.
+    A what-if story for the markets and the customers: the years in which they do not follow their
+    usual course.
 
     Parameters
     ----------
@@ -126,18 +151,39 @@ class Scenario:
                 "digits, spaces, hyphens and underscores"
             )
         # Far below its usual course, a yield could even fall under -100%, and no bond would have a price
-        for column in SCENARIO_COLUMNS:
-            if column in PRICE_COLUMNS:
-                continue
-            total = 0.0
-            for year_end, year in sorted(self.years.items()):
-                total += year.changes()[column] or 0.0
-                if abs(round(total, 10)) > MAX_RATE_CHANGE:
+        for column, (lowest, highest) in LASTING_LIMITS.items():
+            for year_end in sorted(self.years):
+                total = self.lasting_change(column, year_end)
+                if not lowest <= total <= highest:
                     raise ValueError(
                         f"The changes of {column} in the scenario {self.name} add up to {total:.4g} on "
                         f"{year_end:%d/%m/%Y}. Each of them stays for the rest of the run, so together they "
-                        f"must be from -{MAX_RATE_CHANGE} to {MAX_RATE_CHANGE}"
+                        f"must be from {lowest:g} to {highest:g}"
                     )
+
+    def lasting_change(self, column: str, current_date: date) -> float:
+        """
+        Add up the changes of one column that stay for the rest of the run, up to a date.
+
+        Parameters
+        ----------
+        self: Scenario instance
+            The scenario of interest
+        column: str
+            A column in LASTING_LIMITS. Ex. column = "Lapse_Stress"
+        current_date: date
+            The projection date of interest. The change of the year that ends on it is included
+
+        Returns
+        -------
+        float
+            The total change. It is exactly 0 when a later year has changed everything back
+        """
+        total = sum(
+            year.changes()[column] or 0.0 for year_end, year in sorted(self.years.items()) if year_end <= current_date
+        )
+        # Rounded, as 0.07 + 0.13 - 0.2 is 2.7755575615628914e-17
+        return round(total, 10)
 
     def description(self) -> str:
         """
@@ -166,7 +212,7 @@ class Scenario:
 
 def _change_text(column: str, change: float) -> str:
     """
-    Write a change with its sign, as a percentage of a price or in percentage points of a rate.
+    Write a change with its sign, in percent or in percentage points.
 
     Parameters
     ----------
@@ -183,7 +229,7 @@ def _change_text(column: str, change: float) -> str:
     # Rounded first, as 0.07 * 100 is 7.000000000000001
     percent = round(change * 100, 4)
     number = f"{percent:+g}".replace("-", "−")
-    if column in PRICE_COLUMNS:
+    if column in PERCENT_COLUMNS:
         return f"{number}%"
     return f"{number} {'point' if abs(percent) == 1 else 'points'}"
 

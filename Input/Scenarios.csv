@@ -1,5 +1,8 @@
-Scenario,Date,Equity,Total_Return_Index,Interest_Rate,Corporate_Spread
-crash,30/09/2031,-0.3,-0.3,,
-crash and recovery,30/09/2031,-0.3,-0.3,,0.02
-crash and recovery,30/09/2032,0.15,0.15,,-0.02
-low rates,30/09/2027,,,-0.01,
+Scenario,Date,Equity,Total_Return_Index,Interest_Rate,Corporate_Spread,Lapse_Stress,Mortality_Stress
+crash,30/09/2031,-0.3,-0.3,,,,
+crash and recovery,30/09/2031,-0.3,-0.3,,0.02,,
+crash and recovery,30/09/2032,0.15,0.15,,-0.02,,
+low rates,30/09/2027,,,-0.01,,,
+crash and lapses,30/09/2031,-0.3,-0.3,,,0.36,
+crash and lapses,30/09/2032,,,,,-0.36,
+more deaths,30/09/2027,,,,,,0.15

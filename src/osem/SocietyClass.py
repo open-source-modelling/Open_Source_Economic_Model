@@ -48,3 +48,27 @@ class Society:
         if not 0.0 <= rate <= 1.0:
             raise ValueError(f"Invalid mortality rate {rate} at age {clamped}: expected a probability from 0 to 1")
         return rate
+
+    def with_mortality_stress(self, change: float) -> "Society":
+        """
+        Raise or lower every mortality rate by the same percentage, for a scenario. A rate never
+        goes above 1.
+
+        Parameters
+        ----------
+        self: Society instance
+            The society with its usual rates. It does not change
+        change: float
+            The change as a part of the rates. Ex. change = 0.15 for 15% more deaths
+
+        Returns
+        -------
+        Society
+            The society with the changed rates, or the society itself if the change is 0
+        """
+        if change == 0:
+            return self
+        return Society(
+            mortality_male=(self.mortality_male * (1.0 + change)).clip(upper=1.0),
+            mortality_female=(self.mortality_female * (1.0 + change)).clip(upper=1.0),
+        )

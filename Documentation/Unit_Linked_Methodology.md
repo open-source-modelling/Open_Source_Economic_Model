@@ -25,7 +25,7 @@ Visual guide: [`Unit_Linked_Methodology.html`](Unit_Linked_Methodology.html)
 | Mode | Input | Behaviour |
 |------|-------|-----------|
 | `cashflow` | `Liability_Cashflow.csv`, `Cashflow_New_Business.csv` | Static pre-uploaded outflows (existing POC), and a fixed premium and payment for new business on every projection date |
-| `unit_linked` | `Unit_Linked_Policies.csv`, `Unit_Linked_New_Business.csv`, `Unit_Linked_Fund.csv`, `mortality.csv` | Dynamic per-period cash flows from policy state |
+| `unit_linked` | `Unit_Linked_Policies.csv`, `Unit_Linked_New_Business.csv`, `Unit_Linked_Fund.csv`, `mortality.csv`, and the stresses in `Scenarios.csv` | Dynamic per-period cash flows from policy state |
 
 The mode is set by the `liability_mode` row of `Parameters.csv`, which every run needs.
 
@@ -102,7 +102,7 @@ company_account += admin_fee_cash
 (see [Random seed](#random-seed)):
 ```
 age ← floor((current_date − birth_date).days / 365.25)
-q_annual ← mortality_table[sex, age]
+q_annual ← min(mortality_table[sex, age] × (1 + mortality_stress), 1)
 q_period ← 1 − (1 − q_annual)^time_frac
 draw u ~ Uniform(0, 1)
 if u < q_period: bank_account −= MV; pay the guarantee; remove policy
@@ -111,11 +111,18 @@ else: keep policy unchanged
 
 **Lapse (stochastic, survivors only, period-scaled):**
 ```
-lapse_period ← 1 − (1 − lapse_rate)^time_frac
+lapse_period ← 1 − (1 − lapse_rate − lapse_stress)^time_frac
 draw u ~ Uniform(0, 1)
 if u < lapse_period: bank_account −= MV; pay the guarantee; remove policy
 else: keep policy unchanged
 ```
+
+**Lapses and deaths in a scenario:** `mortality_stress` and `lapse_stress` are 0 in a run without a scenario.
+In a scenario they are the sums of every `Mortality_Stress` and `Lapse_Stress` in `Scenarios.csv` up to and
+including the current date, so a change stays until a later row changes it back. They are the same for all
+policies. For example, 0.15 means 15% more deaths, and a `Lapse_Stress` of 0.36 raises a lapse rate of 4% to 40%.
+The market return of the period comes first (step 1), so a customer who leaves in a crash year is paid the
+value after the crash. The model does not raise the lapses by itself when a guarantee becomes valuable.
 
 **Paying the guarantee (steps 4 and 5):**
 ```

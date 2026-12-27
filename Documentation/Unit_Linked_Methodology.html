@@ -690,13 +690,14 @@
       </div>
       <div class="formula-card">
         <span class="step-num">4</span><h4>Mortality sampling (stochastic)</h4>
-        <div class="formula">For each active policy: q<sub>annual</sub> ← mortality_table[sex, age] &nbsp;;&nbsp; q<sub>period</sub> ← 1 − (1 − q<sub>annual</sub>)<sup>time_frac</sup><br>
+        <div class="formula">For each active policy: q<sub>annual</sub> ← min(mortality_table[sex, age] × (1 + mortality_stress), 1) &nbsp;;&nbsp; q<sub>period</sub> ← 1 − (1 − q<sub>annual</sub>)<sup>time_frac</sup><br>
         Draw u ~ Uniform(0,1), the policy's own number for death in this period. If u &lt; q<sub>period</sub>: bank_account −= MV ; company_account −= max(GV − MV, 0) if Guarantee_On_Death = 1 ; remove policy. Else: keep MV unchanged.</div>
       </div>
       <div class="formula-card">
         <span class="step-num">5</span><h4>Lapse sampling (survivors only)</h4>
-        <div class="formula">lapse<sub>period</sub> ← 1 − (1 − lapse_rate)<sup>time_frac</sup><br>
+        <div class="formula">lapse<sub>period</sub> ← 1 − (1 − lapse_rate − lapse_stress)<sup>time_frac</sup><br>
         For each remaining policy: draw u ~ Uniform(0,1), the policy's own number for lapse in this period. If u &lt; lapse<sub>period</sub>: bank_account −= MV ; company_account −= max(GV − MV, 0) if Guarantee_On_Lapse = 1 ; remove policy. Else: keep MV unchanged.</div>
+        <p style="font-size:0.85rem;color:var(--text-muted);margin:0.5rem 0 0">mortality_stress and lapse_stress are 0 without a scenario. In a scenario they are the sums of every <code>Mortality_Stress</code> and <code>Lapse_Stress</code> in <code>Scenarios.csv</code> up to and including the current date. For example, 0.15 means 15% more deaths, and a lapse stress of 0.36 raises a lapse rate of 4% to 40%. The market return of the period comes first, so a customer who leaves in a crash year is paid the value after the crash.</p>
       </div>
       <div class="formula-card">
         <span class="step-num">6</span><h4>New policies</h4>

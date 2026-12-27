@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from osem.UnitLinkedClasses import UnitLinkedFund
@@ -69,3 +71,12 @@ def test_invalid_guaranteed_rate(rate: float) -> None:
             guarantee_on_death=True,
             guarantee_on_lapse=True,
         )
+
+
+def test_with_lapse_stress(sample_fund: UnitLinkedFund) -> None:
+    assert sample_fund.with_lapse_stress(0.36) == replace(sample_fund, lapse_rate=0.39)
+    assert sample_fund.with_lapse_stress(-0.03).lapse_rate == 0.0
+    assert sample_fund.with_lapse_stress(0.0) is sample_fund
+    assert sample_fund.lapse_rate == 0.03
+    with pytest.raises(ValueError, match="Lapse rate must be between 0 and 1"):
+        sample_fund.with_lapse_stress(0.98)

@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Dict, Optional, Sequence, Tuple
 from datetime import date
 import math
@@ -178,6 +178,31 @@ class UnitLinkedFund:
             raise ValueError("Premium growth cannot be negative")
         if not 0 <= self.guaranteed_rate <= 1:
             raise ValueError("Guaranteed rate must be between 0 and 1")
+
+    def with_lapse_stress(self, change: float) -> "UnitLinkedFund":
+        """
+        Change the lapse rate, for a scenario.
+
+        Parameters
+        ----------
+        self: UnitLinkedFund instance
+            The fund with its usual lapse rate. It does not change
+        change: float
+            What is added to the yearly lapse rate. Ex. change = 0.36 for 36 percentage points more
+
+        Returns
+        -------
+        UnitLinkedFund
+            The fund with the changed lapse rate, or the fund itself if the change is 0
+
+        Raises
+        ------
+        ValueError
+            If the changed lapse rate is not from 0 to 1
+        """
+        if change == 0:
+            return self
+        return replace(self, lapse_rate=round(self.lapse_rate + change, 10))
 
 
 def create_new_policies(

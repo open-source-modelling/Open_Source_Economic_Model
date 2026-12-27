@@ -65,7 +65,7 @@ These files in `Input/` steer the markets, the trading and the new business:
 
 | File | Contents |
 | --- | --- |
-| `Scenarios.csv` | Bad or good years for equities, indices, interest rates and corporate bond spreads, by scenario |
+| `Scenarios.csv` | Bad or good years for equities, indices, interest rates and corporate bond spreads, and years with more or fewer lapses and deaths, by scenario |
 | `Allocation_Bands.csv` | Minimum and maximum weight of an asset class or sector, as a share of the invested assets |
 | `New_Corporate_Bonds.csv`, `New_Government_Bonds.csv` | Term and coupons a year of the newly issued bonds that the model can buy |
 | `Unit_Linked_Fund.csv` | Fees, lapse rate, premium growth and guaranteed rate of the unit-linked policies, and whether the insurer pays the guarantee on death and on lapse |
@@ -129,18 +129,21 @@ Each run also gets a folder of its own, named after its start time, which the ne
 
 - **To repeat a run**, copy its folder to another place, install the same version of OSEM and of the packages, and run `osem` in the copy. For a run with `manager_mode` `llm`, first [replay its decisions](#let-a-language-model-play-the-manager).
 - **To keep the runs somewhere else**, change `runs_path` in `ALM.ini`. The runs hold copies of your inputs, so with real customer data choose a protected folder that is not synced to a cloud. Git ignores `Output/Runs/`, but not another folder in the repository.
-- **To save space**, delete the folders of runs that you no longer need. OSEM never deletes them. The example takes about 5 MB, or 15 MB with `scenario` `all`.
+- **To save space**, delete the folders of runs that you no longer need. OSEM never deletes them. The example takes about 5 MB, or 21 MB with `scenario` `all`.
 
 ## Try bad market years
 
 Without a scenario, equities and indices grow at the same rate every year, and interest rates follow the forward rates of the starting curve. A scenario is a what-if story with bad (or good) years in it, for example for your own risk and solvency assessment (ORSA). Write it in `Input/Scenarios.csv`, one row for each year that is not normal:
 
 ```
-Scenario,Date,Equity,Total_Return_Index,Interest_Rate,Corporate_Spread
-crash,30/09/2031,-0.3,-0.3,,
-crash and recovery,30/09/2031,-0.3,-0.3,,0.02
-crash and recovery,30/09/2032,0.15,0.15,,-0.02
-low rates,30/09/2027,,,-0.01,
+Scenario,Date,Equity,Total_Return_Index,Interest_Rate,Corporate_Spread,Lapse_Stress,Mortality_Stress
+crash,30/09/2031,-0.3,-0.3,,,,
+crash and recovery,30/09/2031,-0.3,-0.3,,0.02,,
+crash and recovery,30/09/2032,0.15,0.15,,-0.02,,
+low rates,30/09/2027,,,-0.01,,,
+crash and lapses,30/09/2031,-0.3,-0.3,,,0.36,
+crash and lapses,30/09/2032,,,,,-0.36,
+more deaths,30/09/2027,,,,,,0.15
 ```
 
 Then set `scenario` in `Input/Parameters.csv` to a name from the file, such as `crash`, and run the model as usual. The report names the scenario and its years.
@@ -148,10 +151,13 @@ Then set `scenario` in `Input/Parameters.csv` to a name from the file, such as `
 - **Date:** the projection date on which the year ends. With a modelling date of 30/09/2026, these are 30/09/2027, 30/09/2028 and so on.
 - **Equities and indices:** -0.3 means that the price falls by 30% in that year, instead of its usual growth. Afterwards it grows at its usual rate again, from the lower level. The dividends follow the price of the share.
 - **Interest rates and corporate spreads:** 0.01 means one percentage point more. The change stays until the end of the run, unless a later row changes it back, so write it only once. Interest rates change by the same amount for every maturity. The spread changes for all corporate bonds, also for those issued later. Government bond spreads stay the same.
+- **Lapses (`Lapse_Stress`):** this is added to the `Lapse_Rate` in `Unit_Linked_Fund.csv`. With the 4% there, 0.36 means that 40% of the customers leave in that year. The change stays until a later row changes it back, so a single bad year needs two rows, as in `crash and lapses`. The lapse rate must stay from 0 to 1.
+- **Deaths (`Mortality_Stress`):** 0.15 means 15% more deaths than `mortality.csv` says, at every age. This change stays too.
+- **Lapses and deaths need policies:** with `liability_mode` `cashflow`, a scenario that changes them stops the run at the start. Empty these cells, or use `unit_linked`.
 - **Empty cells:** nothing unusual happens.
 - **Manager:** a scenario works with every `manager_mode`. The manager sees a bad year only when it is over, and nothing of what comes later.
 
-The three scenarios above are in the file as examples. Replace them with your own, because which years are bad, and how bad, is your assumption.
+These scenarios are in the file as examples. Replace them with your own, because which years are bad, and how bad, is your assumption. The same is true for the lapses: the model does not raise them by itself in a crash. The customers who leave in a year are paid the value after the market change of that year, and the insurer adds what a guarantee is above it.
 
 The model does not revalue the liabilities when interest rates change. In `cashflow` mode, the payments stay the same, so lower rates first look like good news: the bonds gain value. The cost shows in later years, when the money is reinvested at lower rates.
 
